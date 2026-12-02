@@ -67,6 +67,6 @@ def generation_status(authorization, limits, channel, *, max_concurrent):
         return "not_verified"
     if authorization["status"] != "authorized" or authorization["stale"]:
         return "authorization_unverified"
-    if limits["active_count"] >= max_concurrent:
+    if max_concurrent is not None and max_concurrent > 0 and limits["active_count"] >= max_concurrent:
         return "busy"
     return "eligible"

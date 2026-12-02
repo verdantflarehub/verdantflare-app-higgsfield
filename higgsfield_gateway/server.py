@@ -36,8 +36,8 @@ def gateway_owner():
             workspace=os.environ["HIGGSFIELD_WORKSPACE_ID"],
             credit_limit=int(os.getenv("HIGGSFIELD_CREDIT_LIMIT", "0")),
             submission_limit=int(os.getenv("HIGGSFIELD_SUBMISSION_LIMIT", "0")),
-            max_concurrent=int(os.getenv("HIGGSFIELD_MAX_CONCURRENT", "1")),
-            max_job_credits=int(os.getenv("HIGGSFIELD_MAX_JOB_CREDITS", "70")),
+            max_concurrent=None,
+            max_job_credits=None,
             media=Media(root / "media"))
 
 

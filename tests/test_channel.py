@@ -82,6 +82,7 @@ class ChannelTest(unittest.TestCase):
         auth["stale"] = False
         limits["active_count"] = 1
         self.assertEqual(state(), "busy")
+        self.assertEqual(generation_status(auth, limits, channel, max_concurrent=None), "eligible")
 
 
 if __name__ == "__main__":

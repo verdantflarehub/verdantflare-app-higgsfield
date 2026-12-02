@@ -136,7 +136,9 @@ class ReferenceTests(unittest.TestCase):
     def test_zero_quote_and_invalid_quotes(self):
         self.cli.cost = 0
         self.assertEqual(self.gateway.submit(request())["quoted_credits"], 0)
-        for value in (-1, True, "0", float("nan"), float("inf"), 71):
+        self.cli.cost = 500
+        self.assertEqual(self.gateway.cost(request().generation)["credits"], 500)
+        for value in (-1, True, "0", float("nan"), float("inf")):
             self.cli.cost = value
             with self.assertRaises(GatewayError):
                 self.gateway.cost(request().generation)

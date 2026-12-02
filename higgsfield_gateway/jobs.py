@@ -41,8 +41,10 @@ def valid_transaction_cursor(value):
 class Gateway:
     def __init__(self, root: Path, cli, *, binding: str, organization: str,
                  workspace: str, credit_limit: int = 0, submission_limit: int = 0,
-                 max_concurrent: int = 1, max_job_credits: int = 70, media=None):
-        if min(credit_limit, submission_limit, max_job_credits) < 0 or max_concurrent < 1:
+                 max_concurrent: int | None = None, max_job_credits: int | None = None, media=None):
+        if (min(credit_limit, submission_limit) < 0
+                or (max_concurrent is not None and max_concurrent < 0)
+                or (max_job_credits is not None and max_job_credits < 0)):
             raise ValueError("invalid_limits")
         if not all((binding, organization, workspace)):
             raise ValueError("account_binding_required")
@@ -51,7 +53,8 @@ class Gateway:
         self.binding, self.organization, self.workspace = binding, organization, workspace
         initial = LimitUpdate(binding_id=binding, revision=1, credit_limit=str(credit_limit),
                               submission_limit=submission_limit, operation_id="initial-limits")
-        self.max_concurrent, self.max_job_credits = max_concurrent, max_job_credits
+        self.max_concurrent = max_concurrent if (max_concurrent is not None and max_concurrent > 0) else None
+        self.max_job_credits = max_job_credits if (max_job_credits is not None and max_job_credits > 0) else None
         self.media = media
         self._lock = threading.RLock()
         root.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -294,7 +297,10 @@ class Gateway:
 
     def quote(self, generation: Generation, path=None, media_ids=None):
         data = self.cli.run(generation.arguments("cost", path, media_ids))
-        if not isinstance(data, dict) or type(data.get("credits")) not in (int, float) or not 0 <= data["credits"] <= self.max_job_credits:
+        if (not isinstance(data, dict) or type(data.get("credits")) not in (int, float)
+                or not math.isfinite(data["credits"]) or data["credits"] < 0):
+            raise GatewayError("cost_not_allowed")
+        if self.max_job_credits is not None and self.max_job_credits > 0 and data["credits"] > self.max_job_credits:
             raise GatewayError("cost_not_allowed")
         return data["credits"]
 
@@ -311,7 +317,7 @@ class Gateway:
                 active = [job for job in jobs if job["status"] not in {"completed", "failed"}]
                 if any(job["stage"] == "submission_unknown" for job in jobs):
                     reason = "account_reconciliation_required"
-                elif len(active) >= self.max_concurrent:
+                elif self.max_concurrent is not None and self.max_concurrent > 0 and len(active) >= self.max_concurrent:
                     reason = "account_concurrency_exceeded"
                 elif sum(job["quoted_credits"] for job in active) + credits > account["credits"]:
                     reason = "insufficient_credits"
@@ -354,7 +360,7 @@ class Gateway:
                     if any(job["stage"] == "submission_unknown" for job in jobs):
                         raise GatewayError("account_reconciliation_required")
                     active = [job for job in jobs if job["status"] not in {"completed", "failed"}]
-                    if len(active) >= self.max_concurrent:
+                    if self.max_concurrent is not None and self.max_concurrent > 0 and len(active) >= self.max_concurrent:
                         raise GatewayError("account_concurrency_exceeded", 429)
                     # Balance may already include active deductions; conservative double
                     # reservation is deliberate when provider accounting is not final.
