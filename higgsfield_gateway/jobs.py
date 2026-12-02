@@ -304,6 +304,17 @@ class Gateway:
             raise GatewayError("cost_not_allowed")
         return data["credits"]
 
+    def effective_max_concurrent(self, db=None):
+        if db is None:
+            with self.db() as conn:
+                account = self.channel_account.read(conn)
+        else:
+            account = self.channel_account.read(db)
+        configured = (account.get("registration") or {}).get("video_concurrency")
+        if type(configured) is int and configured > 0:
+            return configured
+        return self.max_concurrent if (self.max_concurrent is not None and self.max_concurrent > 0) else None
+
     def cost(self, generation):
         with self._lock:
             if self.channel_account.get()['status'] != 'active':
@@ -315,9 +326,10 @@ class Gateway:
             with self.db() as db:
                 jobs = [json.loads(row[0]) for row in db.execute("SELECT record FROM jobs")]
                 active = [job for job in jobs if job["status"] not in {"completed", "failed"}]
+                max_concurrent = self.effective_max_concurrent(db)
                 if any(job["stage"] == "submission_unknown" for job in jobs):
                     reason = "account_reconciliation_required"
-                elif self.max_concurrent is not None and self.max_concurrent > 0 and len(active) >= self.max_concurrent:
+                elif max_concurrent is not None and len(active) >= max_concurrent:
                     reason = "account_concurrency_exceeded"
                 elif sum(job["quoted_credits"] for job in active) + credits > account["credits"]:
                     reason = "insufficient_credits"
@@ -360,7 +372,8 @@ class Gateway:
                     if any(job["stage"] == "submission_unknown" for job in jobs):
                         raise GatewayError("account_reconciliation_required")
                     active = [job for job in jobs if job["status"] not in {"completed", "failed"}]
-                    if self.max_concurrent is not None and self.max_concurrent > 0 and len(active) >= self.max_concurrent:
+                    max_concurrent = self.effective_max_concurrent(db)
+                    if max_concurrent is not None and len(active) >= max_concurrent:
                         raise GatewayError("account_concurrency_exceeded", 429)
                     # Balance may already include active deductions; conservative double
                     # reservation is deliberate when provider accounting is not final.

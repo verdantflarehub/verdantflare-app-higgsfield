@@ -38,7 +38,26 @@ class BoundAccountTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(self.reopen().channel_account.get()['registration'], value)
         self.assertEqual(self.gateway.max_concurrent, 2)
+        self.assertEqual(self.gateway.effective_max_concurrent(), 6)
         self.assertEqual(self.cli.calls, [])
+
+    async def test_video_concurrency_setting_controls_runtime_limit(self):
+        gateway = Gateway(self.root, self.cli, binding='team', organization=ORG, workspace='workspace_test')
+        self.assertIsNone(gateway.effective_max_concurrent())
+        response = await self.client.patch('/accounts/team', headers=self.headers,
+            json={'expected_revision': 1, 'registration': {'video_concurrency': 4}})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(gateway.effective_max_concurrent(), 4)
+        for index in range(1, 5):
+            gateway.submit(request(index))
+        self.assertEqual(gateway.cost(request(5).generation)['blocked_reason'], 'account_concurrency_exceeded')
+        with self.assertRaisesRegex(GatewayError, 'account_concurrency_exceeded'):
+            gateway.submit(request(5))
+        response = await self.client.patch('/accounts/team', headers=self.headers,
+            json={'expected_revision': 2, 'registration': {'video_concurrency': None}})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertIsNone(gateway.effective_max_concurrent())
+        self.assertTrue(gateway.cost(request(5).generation)['can_submit'])
 
     async def test_disabled_and_archived_preserve_original_submission_replay(self):
         original = self.gateway.submit(request())

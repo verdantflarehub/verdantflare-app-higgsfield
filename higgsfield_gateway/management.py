@@ -428,7 +428,7 @@ def create_management_app(gateway, *, token, execution_token, station_id, assets
                                {"status": "not_checked", "observed_at": None, "last_success": None, "stale": True})
                     result = {"authorization": result, "limits": limits,
                               "video_channel_status": channel["status"], "video_channel": channel,
-                              "generation_status": generation_status(result, limits, channel, max_concurrent=gateway.max_concurrent)}
+                              "generation_status": generation_status(result, limits, channel, max_concurrent=gateway.effective_max_concurrent())}
             return reply(result)
         except GatewayError as error:
             return reply({"code": error.code.upper()}, error.status)
