@@ -87,6 +87,23 @@ class ManagementTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.cli.calls, [])
         self.assertEqual(self.gateway.limits()["revision"], 1)
 
+    async def test_activity_reports_installation_occupancy_for_runtime(self):
+        import json
+        bare = {"Authorization": "Bearer " + self.token}
+        response = await self.client.get("/v1/activity", headers=bare)
+        self.assertEqual((response.status_code, response.json()),
+                         (200, {"schema_version": 1, "scope": "installation", "submitted_count": 0, "active_count": 0}))
+        with self.gateway.db() as db:
+            for job_id, status in (("a", "queued"), ("b", "in_progress"), ("c", "completed"), ("d", "failed"), ("e", "mystery")):
+                db.execute("INSERT INTO jobs (id, digest, record) VALUES (?, ?, ?)",
+                           (job_id, "sha256:" + job_id, json.dumps({"status": status, "quoted_credits": "0"})))
+        response = await self.client.get("/v1/activity", headers=bare)
+        self.assertEqual((response.status_code, response.json()["submitted_count"], response.json()["active_count"]),
+                         (200, 5, 3))
+        for headers in ({}, {"Authorization": "Bearer " + self.execution_token}):
+            self.assertEqual((await self.client.get("/v1/activity", headers=headers)).status_code, 401)
+        self.assertEqual(self.cli.calls, [])
+
     async def test_management_credential_cannot_generate(self):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(self.gateway, self.execution_token)),
                                      base_url="http://test") as execution:

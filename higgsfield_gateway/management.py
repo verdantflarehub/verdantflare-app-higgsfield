@@ -352,6 +352,12 @@ def create_management_app(gateway, *, token, execution_token, station_id, assets
             return reply({"code": "MANAGEMENT_UNAUTHORIZED"}, 401)
         if request.url.query or b"%" in request.scope.get("raw_path", b""):
             return reply({"code": "INVALID_REQUEST"}, 422)
+        if request.url.path == "/v1/activity":
+            # Runtime upgrade gate (channel contract v1): installation counts only.
+            try:
+                return reply(await run_in_threadpool(gateway.activity))
+            except (OSError, sqlite3.Error, ValueError):
+                return reply({"code": "ACTIVITY_UNAVAILABLE"}, 503)
         # Studio loads immutable public code with its service identity. Business
         # reads below additionally require the verified end-user binding.
         if request.url.path.startswith("/internal/"):
@@ -437,7 +443,7 @@ def create_management_app(gateway, *, token, execution_token, station_id, assets
         except (OSError, sqlite3.Error):
             return reply({"code": "STORAGE_UNAVAILABLE"}, 503)
 
-    app = Starlette(routes=[Route("/overview", handle), Route("/authorization", handle),
+    app = Starlette(routes=[Route("/v1/activity", handle), Route("/overview", handle), Route("/authorization", handle),
         Route('/accounts/search', handle, methods=['POST']),
         Route('/accounts/{account_id}', handle, methods=['GET', 'PATCH', 'DELETE']),
         Route('/calls/search', handle, methods=['POST']),

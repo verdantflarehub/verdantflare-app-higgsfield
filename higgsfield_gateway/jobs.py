@@ -128,6 +128,18 @@ class Gateway:
                          enforcement='retired')
             return value
 
+    def activity(self):
+        """Installation-wide occupancy for the channel contract upgrade gate.
+
+        Any job that has not reached a terminal status counts as in flight, so an
+        unfamiliar status blocks an upgrade instead of being ignored.
+        """
+        with self.db() as db:
+            jobs = [json.loads(row[0]) for row in db.execute("SELECT record FROM jobs")]
+        active = [job for job in jobs if job.get("status") not in {"completed", "failed"}]
+        return {"schema_version": 1, "scope": "installation",
+                "submitted_count": len(jobs), "active_count": len(active)}
+
     def update_limits(self, change: LimitUpdate, *, user_id: str, organization_id: str, station_id: str):
         # The management listener supplies these identities only after checking
         # its Studio service credential. No identity comes from the request body.
