@@ -464,6 +464,8 @@ class Gateway:
                     record.update(status="failed", stage="media_rejected", error=error.code)
                 else:
                     record.update(status="completed", stage="completed", media=result, error=None)
+            elif status in {"nsfw", "moderated"}:
+                record.update(status="failed", stage="failed", error="provider_content_blocked")
             elif status in {"failed", "cancelled", "canceled", "error"}:
                 record.update(status="failed", stage="failed", error="provider_generation_failed")
             elif status in {"pending", "queued", "running", "processing", "in_progress", "created"}:

@@ -218,3 +218,16 @@ class ReferenceTests(unittest.TestCase):
         with self.assertRaises(ValidationError):
             Generation(model="minimax_h3", prompt="mixed", duration_seconds=5, resolution="2K",
                        mode="reference_to_video", source=start_src, references=[ref_image])
+
+    def test_nsfw_remote_status_settles_as_failed(self):
+        req = request()
+        self.gateway.submit(req)
+        orig_run = self.gateway.cli.run
+        def fake_run(args, timeout=60):
+            if args[:2] == ["generate", "get"]:
+                return {"id": args[2], "job_type": "grok_video_v15_lite", "status": "nsfw", "result_url": None}
+            return orig_run(args, timeout)
+        self.gateway.cli.run = fake_run
+        state = self.gateway.status(req.request_id)
+        self.assertEqual(state["status"], "failed")
+        self.assertEqual(state["error"], "provider_content_blocked")
