@@ -168,6 +168,53 @@ class ReferenceTests(unittest.TestCase):
         legacy = request().model_dump()
         legacy.pop("price_ceiling")  # This field did not exist in the old schema.
         legacy["generation"].pop("references")
+        legacy["generation"].pop("end_source")
         expected = hashlib.sha256(json.dumps(legacy, sort_keys=True).encode()).hexdigest()
         with self.gateway.db() as db:
             self.assertEqual(db.execute("SELECT digest FROM jobs").fetchone()[0], expected)
+
+    def test_minimax_h3_modes_and_constraints(self):
+        import base64
+        from pydantic import ValidationError
+        from higgsfield_gateway.models import SourceImage
+
+        raw_start, ref_image = self.image("blue")
+        raw_end, _ = self.image("green")
+        start_src = SourceImage(content_base64=base64.b64encode(raw_start).decode(),
+                                sha256=hashlib.sha256(raw_start).hexdigest(), format="png")
+        end_src = SourceImage(content_base64=base64.b64encode(raw_end).decode(),
+                              sha256=hashlib.sha256(raw_end).hexdigest(), format="png")
+
+        # T2VA at 2K
+        t2v = Generation(model="minimax_h3", prompt="sky", duration_seconds=5, resolution="2K", mode="text_to_video")
+        self.assertIn("minimax_h3", t2v.arguments("create"))
+
+        # I2VA with start frame
+        i2v = Generation(model="minimax_h3", prompt="smile", duration_seconds=5, resolution="2K",
+                         mode="image_to_video", source=start_src)
+        self.assertEqual(i2v.arguments("create", source_path="/tmp/start.png")[-2:], ["--start-image", "/tmp/start.png"])
+
+        # FL2VA with start and end frames
+        fl2v = Generation(model="minimax_h3", prompt="open door", duration_seconds=10, resolution="2K",
+                          mode="first_last_frame_to_video", source=start_src, end_source=end_src)
+        self.assertEqual(fl2v.arguments("create", source_path="/tmp/s.png", end_source_path="/tmp/e.png")[-4:],
+                         ["--start-image", "/tmp/s.png", "--end-image", "/tmp/e.png"])
+
+        # REF2VA with references
+        ref2v = Generation(model="minimax_h3", prompt="walk", duration_seconds=5, resolution="2K",
+                           mode="reference_to_video", references=[ref_image])
+        self.assertEqual(ref2v.arguments("create", media_ids=[REMOTE])[-2:], ["--image-references", REMOTE])
+
+        # Reject non-2K on minimax_h3 and 2K on other models
+        with self.assertRaises(ValidationError):
+            Generation(model="minimax_h3", prompt="sky", duration_seconds=5, resolution="720p", mode="text_to_video")
+        with self.assertRaises(ValidationError):
+            Generation(model="seedance_2_5", prompt="sky", duration_seconds=5, resolution="2K", mode="text_to_video")
+
+        # Reject L2VA (end_source without source) and mixed frame + references
+        with self.assertRaises(ValidationError):
+            Generation(model="minimax_h3", prompt="end only", duration_seconds=5, resolution="2K",
+                       mode="first_last_frame_to_video", end_source=end_src)
+        with self.assertRaises(ValidationError):
+            Generation(model="minimax_h3", prompt="mixed", duration_seconds=5, resolution="2K",
+                       mode="reference_to_video", source=start_src, references=[ref_image])

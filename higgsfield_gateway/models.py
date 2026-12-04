@@ -15,6 +15,8 @@ MODELS = {
                            "ratios": ["16:9", "9:16", "4:3", "3:4", "1:1"], "first_frame": False},
     "seedance_2_5": {"minimum_duration": 4, "maximum_duration": 15,
                      "ratios": ["16:9", "9:16", "4:3", "3:4", "1:1", "21:9"], "first_frame": False},
+    "minimax_h3": {"minimum_duration": 4, "maximum_duration": 15,
+                   "ratios": ["16:9", "9:16", "4:3", "3:4", "1:1", "21:9"], "first_frame": True, "last_frame": True},
 }
 
 
@@ -61,14 +63,15 @@ class ReferenceMedia(BaseModel):
 
 class Generation(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    model: Literal["grok_video_v15_lite", "seedance_2_5", "seedance_2_5_draft", "wan3_0"]
+    model: Literal["grok_video_v15_lite", "seedance_2_5", "seedance_2_5_draft", "wan3_0", "minimax_h3"]
     prompt: str = Field(min_length=1, max_length=10000)
     duration_seconds: int
     aspect_ratio: str = "16:9"
-    resolution: Literal["480p", "720p"] = "720p"
-    mode: Literal["text_to_video", "image_to_video", "reference_to_video"] = "text_to_video"
+    resolution: Literal["480p", "720p", "2K"] = "720p"
+    mode: Literal["text_to_video", "image_to_video", "first_last_frame_to_video", "reference_to_video"] = "text_to_video"
     source: SourceImage | None = None
-    references: list[ReferenceMedia] = Field(default_factory=list, max_length=5)
+    end_source: SourceImage | None = None
+    references: list[ReferenceMedia] = Field(default_factory=list, max_length=12)
 
     @field_validator("prompt")
     @classmethod
@@ -84,27 +87,44 @@ class Generation(BaseModel):
             raise ValueError("unsupported_duration")
         if self.aspect_ratio not in model["ratios"]:
             raise ValueError("unsupported_aspect_ratio")
+        if self.model == "minimax_h3":
+            if self.resolution != "2K":
+                raise ValueError("unsupported_resolution")
+        else:
+            if self.resolution == "2K":
+                raise ValueError("unsupported_resolution")
         if self.model == "seedance_2_5_draft":
             if self.resolution != "480p":
                 raise ValueError("unsupported_resolution")
             if self.mode != "reference_to_video":
                 raise ValueError("reference_to_video_required")
-        if (self.source is not None) != (self.mode == "image_to_video"):
-            raise ValueError("mode_reference_mismatch")
-        if self.source and not model["first_frame"]:
-            raise ValueError("unsupported_references")
-        if bool(self.references) != (self.mode == "reference_to_video"):
-            raise ValueError("mode_reference_mismatch")
-        if self.references:
-            if self.model not in {"wan3_0", "seedance_2_5", "seedance_2_5_draft"} or self.source:
+        if self.mode == "image_to_video":
+            if self.source is None or self.end_source is not None or self.references:
+                raise ValueError("mode_reference_mismatch")
+            if not model["first_frame"]:
                 raise ValueError("unsupported_references")
-            if sum(r.kind == "image" for r in self.references) > 4 or sum(r.kind == "video" for r in self.references) > 1:
+        elif self.mode == "first_last_frame_to_video":
+            if self.source is None or self.end_source is None or self.references:
+                raise ValueError("mode_reference_mismatch")
+            if not model.get("last_frame"):
+                raise ValueError("unsupported_references")
+        elif self.mode == "reference_to_video":
+            if not self.references or self.source is not None or self.end_source is not None:
+                raise ValueError("mode_reference_mismatch")
+            if self.model not in {"wan3_0", "seedance_2_5", "seedance_2_5_draft", "minimax_h3"}:
+                raise ValueError("unsupported_references")
+            max_images = 9 if self.model == "minimax_h3" else 4
+            max_videos = 3 if self.model == "minimax_h3" else 1
+            if sum(r.kind == "image" for r in self.references) > max_images or sum(r.kind == "video" for r in self.references) > max_videos:
                 raise ValueError("unsupported_references")
             if len({r.project_id for r in self.references}) != 1:
                 raise ValueError("reference_project_mismatch")
+        else:
+            if self.source is not None or self.end_source is not None or self.references:
+                raise ValueError("mode_reference_mismatch")
         return self
 
-    def arguments(self, operation: str, source_path=None, media_ids=None):
+    def arguments(self, operation: str, source_path=None, media_ids=None, end_source_path=None):
         result = ["generate", operation, provider_model(self.model), "--prompt", self.prompt,
                   "--duration", str(self.duration_seconds), "--resolution", self.resolution,
                   "--aspect_ratio", self.aspect_ratio]
@@ -112,6 +132,8 @@ class Generation(BaseModel):
             result.extend(["--mode", "omni_reference" if self.mode == "reference_to_video" else "t2v"])
         if source_path is not None:
             result.extend(["--start-image", str(source_path)])
+        if end_source_path is not None:
+            result.extend(["--end-image", str(end_source_path)])
         if self.references:
             if media_ids is None or len(media_ids) != len(self.references):
                 raise ValueError("reference_upload_required")

@@ -105,7 +105,8 @@ class Media:
                         ratio_error <= 8 and ratio_error / (video["height"] * ratio) <= .01)
         if ratio_error > 2 and not aligned_grok:
             raise ProviderError("media_contract_mismatch")
-        if min(video["width"], video["height"]) < int(generation["resolution"][:-1]):
+        min_dim = 1080 if generation["resolution"] == "2K" else int(generation["resolution"][:-1])
+        if min(video["width"], video["height"]) < min_dim:
             raise ProviderError("media_contract_mismatch")
         subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", str(path),
                         "-map", "0:v:0", "-map", "0:a?", "-f", "null", "-"],

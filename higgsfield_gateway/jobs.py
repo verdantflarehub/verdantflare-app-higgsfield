@@ -267,24 +267,28 @@ class Gateway:
                     "coverage": {"kind": "recent_window" if cursor is None else "provider_page", "page_size": page_size},
                     "schema": {"fields": field_types([data]), "item_fields": field_types(data["items"])}}
 
-    @contextmanager
-    def source(self, generation):
-        if generation.source is None:
-            yield None
-            return
-        data = generation.source.content()
+    def _validate_frame(self, frame, aspect_ratio):
+        data = frame.content()
         try:
             with Image.open(io.BytesIO(data)) as image:
-                if (image.format.lower() != generation.source.format or
+                if (image.format.lower() != frame.format or
                         getattr(image, "n_frames", 1) != 1 or image.width * image.height > 16 * 1024 * 1024):
                     raise ValueError
                 width, height = image.size
-                a, b = map(int, generation.aspect_ratio.split(":"))
+                a, b = map(int, aspect_ratio.split(":"))
                 if abs(width * b - height * a) > max(a, b):
                     raise ValueError
                 image.verify()
         except (OSError, ValueError, Image.DecompressionBombError):
             raise GatewayError("source_integrity_failed", 400) from None
+        return data
+
+    @contextmanager
+    def source(self, generation):
+        if generation.source is None:
+            yield None
+            return
+        data = self._validate_frame(generation.source, generation.aspect_ratio)
         import tempfile
         with tempfile.TemporaryDirectory(prefix="input-", dir=self.root) as directory:
             path = Path(directory) / ("frame." + generation.source.format)
@@ -292,11 +296,32 @@ class Gateway:
             os.chmod(path, 0o600)
             yield path
 
+    @contextmanager
+    def frames(self, generation):
+        if generation.source is None and generation.end_source is None:
+            yield None, None
+            return
+        start_data = self._validate_frame(generation.source, generation.aspect_ratio) if generation.source else None
+        end_data = self._validate_frame(generation.end_source, generation.aspect_ratio) if generation.end_source else None
+        import tempfile
+        with tempfile.TemporaryDirectory(prefix="input-", dir=self.root) as directory:
+            start_path = None
+            end_path = None
+            if start_data is not None:
+                start_path = Path(directory) / ("frame." + generation.source.format)
+                start_path.write_bytes(start_data)
+                os.chmod(start_path, 0o600)
+            if end_data is not None:
+                end_path = Path(directory) / ("end-frame." + generation.end_source.format)
+                end_path.write_bytes(end_data)
+                os.chmod(end_path, 0o600)
+            yield start_path, end_path
+
     def reference_ids(self, generation):
         return [self.inputs.upload(ref, self.cli, self.workspace) for ref in generation.references]
 
-    def quote(self, generation: Generation, path=None, media_ids=None):
-        data = self.cli.run(generation.arguments("cost", path, media_ids))
+    def quote(self, generation: Generation, path=None, media_ids=None, end_path=None):
+        data = self.cli.run(generation.arguments("cost", path, media_ids, end_path))
         if (not isinstance(data, dict) or type(data.get("credits")) not in (int, float)
                 or not math.isfinite(data["credits"]) or data["credits"] < 0):
             raise GatewayError("cost_not_allowed")
@@ -320,8 +345,8 @@ class Gateway:
             if self.channel_account.get()['status'] != 'active':
                 raise GatewayError('account_disabled')
             account = self.account()
-            with self.source(generation) as path:
-                credits = self.quote(generation, path, self.reference_ids(generation))
+            with self.frames(generation) as (path, end_path):
+                credits = self.quote(generation, path, self.reference_ids(generation), end_path)
             reason = None
             with self.db() as db:
                 jobs = [json.loads(row[0]) for row in db.execute("SELECT record FROM jobs")]
@@ -349,6 +374,10 @@ class Gateway:
             body["generation"].pop("references", None)
         if request.generation.source:
             body["generation"]["source"].pop("content_base64")
+        if request.generation.end_source is None:
+            body["generation"].pop("end_source", None)
+        else:
+            body["generation"]["end_source"].pop("content_base64")
         digest = hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
         with self._lock:
             with self.db() as db:
@@ -360,9 +389,9 @@ class Gateway:
                 if self.channel_account.read(db)['status'] != 'active':
                     raise GatewayError('account_disabled')
             account = self.account()
-            with self.source(request.generation) as path:
+            with self.frames(request.generation) as (path, end_path):
                 media_ids = self.reference_ids(request.generation)
-                cost = self.quote(request.generation, path, media_ids)
+                cost = self.quote(request.generation, path, media_ids, end_path)
                 if request.price_ceiling is not None and cost > request.price_ceiling:
                     raise GatewayError("quote_changed")
                 with self.db() as db:
@@ -384,7 +413,7 @@ class Gateway:
                               "quoted_credits": cost, "created_at": now(), "updated_at": now(), "error": None}
                     db.execute("INSERT INTO jobs VALUES(?,?,?)", (request.request_id, digest, json.dumps(record)))
                 try:
-                    response = self.cli.run(request.generation.arguments("create", path, media_ids), timeout=90)
+                    response = self.cli.run(request.generation.arguments("create", path, media_ids, end_path), timeout=90)
                     # Fixed CLI 1.1.26 returns a list of job UUIDs for create.
                     if not isinstance(response, list) or len(response) != 1 or not isinstance(response[0], str):
                         raise ValueError
