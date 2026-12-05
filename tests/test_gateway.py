@@ -32,6 +32,9 @@ class FakeCLI:
         self.cost = 2
         self.result = "pending"
 
+    def create(self, args, *, receipt):
+        return self.run(args, timeout=90)
+
     def run(self, args, timeout=60):
         self.calls.append(args)
         if args[:2] == ["workspace", "status"]:
@@ -112,13 +115,30 @@ class GatewayTest(unittest.TestCase):
             self.gateway.submit(new)
         self.assertEqual(self.creates(), 1)
 
-    def test_timeout_is_never_resubmitted_and_blocks_new_charges(self):
+    def test_timeout_is_never_resubmitted_and_allows_independent_task(self):
         self.cli.ambiguous = True
         self.assertEqual(self.gateway.submit(request())["stage"], "submission_unknown")
         other = self.make_gateway()
         other.submit(request())
-        with self.assertRaisesRegex(GatewayError, "account_reconciliation_required"):
-            other.submit(request(2))
+        self.assertEqual(self.creates(), 1)
+        self.cli.ambiguous = False
+        other.max_concurrent = 1
+        self.assertEqual(other.submit(request(2))["stage"], "remote_pending")
+        self.assertEqual(self.creates(), 2)
+        self.assertEqual(other.status(request().request_id)["stage"], "submission_unknown")
+
+    def test_original_id_automatically_recovers_its_own_late_cli_receipt(self):
+        self.cli.ambiguous = True
+        req = request()
+        self.gateway.submit(req)
+        restarted = self.make_gateway()
+        receipt = restarted.receipts / req.request_id
+        for raw in ('[', '[]', '["unrelated-text"]'):
+            receipt.write_text(raw)
+            self.assertEqual(restarted.status(req.request_id)["stage"], "submission_unknown")
+        receipt.write_text(json.dumps([REMOTE]))
+        self.assertEqual(restarted.status(req.request_id)["remote_id"], REMOTE)
+        self.assertEqual(self.make_gateway().submit(req)["remote_id"], REMOTE)
         self.assertEqual(self.creates(), 1)
 
     def test_restart_during_submit_becomes_unknown(self):
@@ -201,6 +221,21 @@ class GatewayTest(unittest.TestCase):
         self.assertNotIn("HIGGSFIELD_API_URL", env)
         with self.assertRaisesRegex(ValueError, "dmit_proxy_required"):
             CLI(Path("hf"), self.root, proxy="http://wrong")
+
+    def test_cli_create_keeps_original_receipt_through_interrupted_exit(self):
+        receipt = self.gateway.receipts / request().request_id
+        payload = json.dumps([REMOTE]).encode()
+        def interrupted(*args, **kwargs):
+            kwargs["stdout"].write(payload)
+            kwargs["stdout"].flush()
+            return SimpleNamespace(returncode=1, poll=lambda: 1, wait=lambda: 1)
+        cli = CLI(Path("hf"), self.root)
+        with patch("higgsfield_gateway.cli.subprocess.Popen", side_effect=interrupted):
+            with self.assertRaisesRegex(ProviderError, "provider_call_failed"):
+                cli.create(["generate", "create", "model"], receipt=receipt)
+            self.assertEqual(receipt.read_bytes(), payload)
+            with self.assertRaises(FileExistsError):
+                cli.create(["generate", "create", "model"], receipt=receipt)
 
     def test_official_personal_workspace_text_requires_exact_output(self):
         for output, valid in ((b"No workspace selected.\n", True), (b"Other workspace selected.\n", False)):

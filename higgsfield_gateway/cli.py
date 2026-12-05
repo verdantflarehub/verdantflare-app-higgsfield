@@ -1,6 +1,7 @@
 """Allowlisted official CLI calls with a fixed proxy and bounded private output."""
 from __future__ import annotations
 
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
@@ -44,7 +45,17 @@ class CLI:
         observe_success(self.state, before)
         return result
 
-    def _run(self, args: list[str], timeout: int = 60):
+    def create(self, args, *, receipt):
+        if args[:2] != ["generate", "create"]:
+            raise ProviderError("command_denied")
+        before = snapshot(self.state)
+        with receipt.open("x+b") as output:
+            result = self._run(args, 90, create_output=output)
+            os.fsync(output.fileno())
+        observe_success(self.state, before)
+        return result
+
+    def _run(self, args: list[str], timeout: int = 60, *, create_output=None):
         allowed = {("account", "status"), ("account", "transactions"), ("model", "get"), ("workspace", "status"),
                    ("upload", "create"),
                    ("generate", "cost"), ("generate", "create"), ("generate", "get")}
@@ -53,7 +64,8 @@ class CLI:
         self.state.mkdir(parents=True, exist_ok=True, mode=0o700)
         # stdout/stderr can contain OAuth errors, prompt text or signed URLs.
         # Temporary files are private and are never returned on a failed call.
-        with tempfile.TemporaryFile(dir=self.state) as out, tempfile.TemporaryFile(dir=self.state) as err:
+        output = nullcontext(create_output) if create_output is not None else tempfile.TemporaryFile(dir=self.state)
+        with output as out, tempfile.TemporaryFile(dir=self.state) as err:
             try:
                 process = subprocess.Popen([str(self.executable), *args, "--json", "--no-color"],
                                            env=self.environment(), stdout=out, stderr=err,

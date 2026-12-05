@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import httpx
 
-from test_gateway import FakeCLI, ORG, USER, request
+from test_gateway import FakeCLI, ORG, USER, REMOTE, request
 from higgsfield_gateway.cli import ProviderError
 from higgsfield_gateway.jobs import Gateway
 from higgsfield_gateway.management import create_management_app
@@ -103,6 +103,65 @@ class ManagementTest(unittest.IsolatedAsyncioTestCase):
         for headers in ({}, {"Authorization": "Bearer " + self.execution_token}):
             self.assertEqual((await self.client.get("/v1/activity", headers=headers)).status_code, 401)
         self.assertEqual(self.cli.calls, [])
+
+    async def test_bound_original_can_collect_and_admit_next_quote(self):
+        from types import SimpleNamespace
+        self.cli.ambiguous = True
+        req = request()
+        self.gateway.submit(req)
+        path = "/calls/" + req.request_id + "/reconcile"
+        change = dict(decision="accepted", remote_id=REMOTE, evidence="provider receipt for original",
+                      provider_confirmation=True)
+        first = await self.client.post(path, json=change, headers=self.headers())
+        self.assertEqual(first.status_code, 200)
+        self.assertTrue(self.gateway.cost(request(2).generation)["can_submit"])
+        self.cli.result = "completed"
+        self.gateway.media = SimpleNamespace(collect=lambda identity, *_: {"original": identity})
+        self.assertEqual(self.gateway.status(req.request_id)["media"]["original"], req.request_id)
+        repeated = await self.client.post(path, json=change, headers=self.headers())
+        self.assertEqual(first.json(), repeated.json())
+        self.assertEqual(self.gateway.submit(req)["status"], "completed")
+        self.assertEqual(sum(call[:2] == ["generate", "create"] for call in self.cli.calls), 1)
+
+    async def test_reconcile_unknown_binding_and_nonacceptance(self):
+        self.cli.ambiguous = True
+        first = self.gateway.submit(request())
+        # Simulate a second legacy unknown intent on the same binding.
+        import json
+        with self.gateway.db() as db:
+            other = json.loads(db.execute("SELECT record FROM jobs").fetchone()[0])
+            other["request_id"] = request(2).request_id
+            db.execute("INSERT INTO jobs VALUES(?,?,?)", (other["request_id"], "legacy", json.dumps(other)))
+        path = "/calls/" + first["request_id"] + "/reconcile"
+        bind = dict(decision="accepted", remote_id=REMOTE, evidence="original provider receipt",
+                    provider_confirmation=True)
+        denied = await self.client.post(path, json=bind, headers=self.headers(Authorization="Bearer " + self.execution_token))
+        self.assertEqual(denied.status_code, 401)
+        for payload in ({**bind, "remote_id": None}, {**bind, "evidence": " "}, {**bind, "provider_confirmation": False}):
+            self.assertEqual((await self.client.post(path, json=payload, headers=self.headers())).status_code, 422)
+        wrong = {**bind, "remote_id": "22222222-2222-4222-8222-222222222222"}
+        self.assertEqual((await self.client.post(path, json=wrong, headers=self.headers())).status_code, 409)
+        async def post(url, body):
+            return await self.client.post(url, json=body, headers=self.headers())
+        receipt = (await post(path, bind)).json()
+        self.assertEqual(receipt["actor"]["user_id"], USER)
+        self.assertEqual(receipt["released_credits"], 0)
+        self.assertEqual((await post(path, bind)).json(), receipt)
+        self.assertEqual(self.gateway.status(first["request_id"])["remote_id"], REMOTE)
+        self.assertEqual(self.gateway.submit(request())["stage"], "remote_pending")
+        self.assertTrue(self.gateway.cost(request().generation)["can_submit"])
+        other_path = "/calls/" + other["request_id"] + "/reconcile"
+        self.assertEqual((await post(other_path, bind)).json()["code"], "REMOTE_ID_ALREADY_BOUND")
+        reject = dict(decision="not_accepted", evidence="provider support confirmed original request rejected",
+                      provider_confirmation=True)
+        receipt = (await post(other_path, reject)).json()
+        self.assertEqual(receipt["released_credits"], 2)
+        self.assertEqual((await post(other_path, reject)).json(), receipt)
+        self.assertEqual((await post(other_path, bind)).status_code, 409)
+        self.assertEqual(self.gateway.limits()["reserved_credits"], "2")
+        self.assertTrue(self.gateway.cost(request().generation)["can_submit"])
+        self.assertEqual(self.gateway.status(other["request_id"])["stage"], "not_accepted")
+        self.assertEqual(sum(call[:2] == ["generate", "create"] for call in self.cli.calls), 1)
 
     async def test_management_credential_cannot_generate(self):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(self.gateway, self.execution_token)),

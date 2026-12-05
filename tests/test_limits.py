@@ -152,7 +152,12 @@ class LimitsTest(unittest.TestCase):
             job = json.loads(db.execute("SELECT record FROM jobs").fetchone()[0])
             job["stage"] = "submission_unknown"
             self.gateway.save(db, job)
-        self.assertEqual(self.gateway.cost(request(2).generation)["blocked_reason"], "account_reconciliation_required")
+        self.gateway.max_concurrent = 1
+        self.assertTrue(self.gateway.cost(request(2).generation)["can_submit"])
+        self.cli.cost = 99
+        self.assertEqual(self.gateway.cost(request(2).generation)["blocked_reason"], "insufficient_credits")
+        with self.assertRaisesRegex(GatewayError, "insufficient_credits"):
+            self.gateway.submit(request(2))
 
     def test_input_is_bounded_and_rejects_identity_overrides(self):
         for field, value in [("credit_limit", "NaN"), ("credit_limit", "Infinity"),

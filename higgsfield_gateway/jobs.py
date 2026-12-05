@@ -59,6 +59,8 @@ class Gateway:
         self._lock = threading.RLock()
         root.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.inputs = Inputs(root / "inputs")
+        self.receipts = root / "create-receipts"
+        self.receipts.mkdir(exist_ok=True, mode=0o700)
         with self.db() as db:
             db.execute("CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, digest TEXT NOT NULL, record TEXT NOT NULL)")
             db.execute("CREATE TABLE IF NOT EXISTS binding (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL)")
@@ -118,10 +120,12 @@ class Gateway:
         with self.db() as db:
             value = self._limits(db)
             jobs = [json.loads(row[0]) for row in db.execute("SELECT record FROM jobs")]
-            reserved = sum((Decimal(str(job["quoted_credits"])) for job in jobs), Decimal(0))
+            reserved = sum((Decimal(str(job["quoted_credits"])) for job in jobs
+                            if job["stage"] != "not_accepted"), Decimal(0))
             active = [job for job in jobs if job["status"] not in {"completed", "failed"}]
             value.update(submitted_count=len(jobs), reserved_credits=str(reserved),
                          active_count=len(active),
+                         concurrency_used=sum(job["stage"] != "submission_unknown" for job in active),
                          active_reserved_credits=str(sum((Decimal(str(job["quoted_credits"])) for job in active), Decimal(0))),
                          # Legacy field now reflects account availability only.
                          budget_available=self.channel_account.read(db)['status'] == 'active',
@@ -352,6 +356,17 @@ class Gateway:
             return configured
         return self.max_concurrent if (self.max_concurrent is not None and self.max_concurrent > 0) else None
 
+    def admission_reason(self, db, credits, balance):
+        active = [json.loads(row[0]) for row in db.execute(
+            "SELECT record FROM jobs WHERE json_extract(record,'$.status') NOT IN ('completed','failed')")]
+        maximum = self.effective_max_concurrent(db)
+        occupied = sum(job["stage"] != "submission_unknown" for job in active)
+        if maximum is not None and occupied >= maximum:
+            return "account_concurrency_exceeded"
+        if sum(job["quoted_credits"] for job in active) + credits > balance:
+            return "insufficient_credits"
+        return None
+
     def cost(self, generation):
         with self._lock:
             if self.channel_account.get()['status'] != 'active':
@@ -359,17 +374,8 @@ class Gateway:
             account = self.account()
             with self.frames(generation) as (path, end_path):
                 credits = self.quote(generation, path, self.reference_ids(generation), end_path)
-            reason = None
             with self.db() as db:
-                jobs = [json.loads(row[0]) for row in db.execute("SELECT record FROM jobs")]
-                active = [job for job in jobs if job["status"] not in {"completed", "failed"}]
-                max_concurrent = self.effective_max_concurrent(db)
-                if any(job["stage"] == "submission_unknown" for job in jobs):
-                    reason = "account_reconciliation_required"
-                elif max_concurrent is not None and len(active) >= max_concurrent:
-                    reason = "account_concurrency_exceeded"
-                elif sum(job["quoted_credits"] for job in active) + credits > account["credits"]:
-                    reason = "insufficient_credits"
+                reason = self.admission_reason(db, credits, account["credits"])
             observed = datetime.now(UTC)
             return {"credits": credits, "can_submit": reason is None, "blocked_reason": reason,
                     "observed_at": observed.isoformat(), "expires_at": (observed + timedelta(seconds=60)).isoformat()}
@@ -409,41 +415,92 @@ class Gateway:
                 with self.db() as db:
                     if self.channel_account.read(db)['status'] != 'active':
                         raise GatewayError('account_disabled')
-                    jobs = [json.loads(row[0]) for row in db.execute("SELECT record FROM jobs")]
-                    if any(job["stage"] == "submission_unknown" for job in jobs):
-                        raise GatewayError("account_reconciliation_required")
-                    active = [job for job in jobs if job["status"] not in {"completed", "failed"}]
-                    max_concurrent = self.effective_max_concurrent(db)
-                    if max_concurrent is not None and len(active) >= max_concurrent:
-                        raise GatewayError("account_concurrency_exceeded", 429)
-                    # Balance may already include active deductions; conservative double
-                    # reservation is deliberate when provider accounting is not final.
-                    if sum(job["quoted_credits"] for job in active) + cost > account["credits"]:
-                        raise GatewayError("insufficient_credits")
+                    reason = self.admission_reason(db, cost, account["credits"])
+                    if reason:
+                        raise GatewayError(reason, 429 if reason == "account_concurrency_exceeded" else 409)
                     record = {**body, "status": "running", "stage": "submitting", "remote_id": None,
                               "reference_upload_ids": media_ids,
                               "quoted_credits": cost, "created_at": now(), "updated_at": now(), "error": None}
                     db.execute("INSERT INTO jobs VALUES(?,?,?)", (request.request_id, digest, json.dumps(record)))
                 try:
-                    response = self.cli.run(request.generation.arguments("create", path, media_ids, end_path), timeout=90)
+                    response = self.cli.create(request.generation.arguments("create", path, media_ids, end_path),
+                                               receipt=self.receipts / request.request_id)
                     # Fixed CLI 1.1.26 returns a list of job UUIDs for create.
-                    if not isinstance(response, list) or len(response) != 1 or not isinstance(response[0], str):
-                        raise ValueError
-                    identity = str(uuid.UUID(response[0]))
-                    if identity != response[0]:
-                        raise ValueError
+                    identity = self.receipt_uuid(response)
                     record.update(remote_id=identity, stage="remote_pending")
-                except (ProviderError, ValueError, TypeError):
+                except (OSError, ProviderError, ValueError, TypeError):
                     record.update(stage="submission_unknown", error="submission_unknown")
                 record["updated_at"] = now()
                 with self.db() as db:
                     self.save(db, record)
                 return self.public(record)
 
+    @staticmethod
+    def receipt_uuid(response):
+        if not isinstance(response, list) or len(response) != 1 or not isinstance(response[0], str):
+            raise ValueError("invalid_create_receipt")
+        identity = str(uuid.UUID(response[0]))
+        if identity != response[0]:
+            raise ValueError("invalid_create_receipt")
+        return identity
+
+    def reconcile(self, request_id, *, remote_id, evidence, decision, actor):
+        """An administrator attests the provider decision for this exact request."""
+        intent = {"decision": decision, "remote_id": remote_id, "evidence": evidence}
+        with self._lock, self.db() as db:
+            row = db.execute("SELECT record FROM jobs WHERE id=?", (request_id,)).fetchone()
+            if not row:
+                raise GatewayError("job_not_found", 404)
+            record = json.loads(row[0])
+            prior = record.get("submission_reconciliation")
+            if prior:
+                if prior["intent"] != intent:
+                    raise GatewayError("reconciliation_conflict")
+                return prior
+            if record["stage"] != "submission_unknown" or record.get("remote_id"):
+                raise GatewayError("submission_not_unknown")
+            if decision == "accepted":
+                if db.execute("SELECT 1 FROM jobs WHERE json_extract(record,'$.remote_id')=?",
+                              (remote_id,)).fetchone():
+                    raise GatewayError("remote_id_already_bound")
+                self.check_binding()
+                data = self.cli.run(["generate", "get", remote_id])
+                if (not isinstance(data, dict) or data.get("id") != remote_id
+                        or data.get("job_type") != provider_model(record["generation"]["model"])):
+                    raise GatewayError("remote_job_mismatch")
+                params = data.get("params")
+                if isinstance(params, dict) and "prompt" in params and params["prompt"] != record["generation"]["prompt"]:
+                    raise GatewayError("remote_job_mismatch")
+                record.update(stage="remote_pending", remote_id=remote_id, error=None)
+                released = 0
+            elif decision == "not_accepted":
+                record.update(status="failed", stage="not_accepted", error="provider_not_accepted")
+                released = record["quoted_credits"]
+            else:
+                raise GatewayError("invalid_decision", 422)
+            receipt = {"request_id": request_id, "intent": intent, "actor": actor,
+                       "released_credits": released, "resolved_at": now()}
+            record.update(submission_reconciliation=receipt, updated_at=receipt["resolved_at"])
+            self.save(db, record)
+            return receipt
+
     def status(self, request_id):
         with self._lock:
             record = self.load(request_id)
-            if record["stage"] == "submission_unknown" or record["status"] in {"completed", "failed"}:
+            if record["stage"] == "submission_unknown":
+                # Only the CLI invoked for this immutable local request writes its receipt.
+                try:
+                    with (self.receipts / record["request_id"]).open("rb") as stream:
+                        raw = stream.read(257)
+                    if len(raw) > 256:
+                        return self.public(record)
+                    identity = self.receipt_uuid(json.loads(raw))
+                except (FileNotFoundError, ValueError, UnicodeError):
+                    return self.public(record)
+                self.reconcile(record["request_id"], remote_id=identity, evidence="original_cli_create_receipt",
+                               decision="accepted", actor={"service": "higgsfield_gateway"})
+                record = self.load(request_id)
+            if record["status"] in {"completed", "failed"}:
                 return self.public(record)
             self.check_binding()
             data = self.cli.run(["generate", "get", record["remote_id"]])

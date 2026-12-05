@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 from collections import OrderedDict
 from contextlib import asynccontextmanager
+from typing import Literal
 from decimal import Decimal
 from datetime import datetime
 import hmac
@@ -37,6 +38,14 @@ class UsageQuery(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     cursor: str | None = Field(default=None, pattern=r"^video_task_[0-9a-f]{32}$")
     page_size: int = Field(default=20, ge=1, le=100)
+
+
+class Reconciliation(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
+    decision: Literal["accepted", "not_accepted"]
+    remote_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$")
+    evidence: str = Field(min_length=1, max_length=512)
+    provider_confirmation: Literal[True]
 
 
 class TransactionsQuery(BaseModel):
@@ -387,7 +396,13 @@ def create_management_app(gateway, *, token, execution_token, station_id, assets
             return reply({"code": "MANAGEMENT_DENIED"}, 403)
         try:
             path = request.url.path
-            if path == '/calls/search':
+            if path.startswith('/calls/') and path.endswith('/reconcile'):
+                change = Reconciliation.model_validate(await read_body(request))
+                if (change.decision == "accepted") != bool(change.remote_id):
+                    raise ValueError("invalid_remote_id")
+                result = await run_in_threadpool(gateway.reconcile, request.path_params['request_id'],
+                    decision=change.decision, evidence=change.evidence, remote_id=change.remote_id, actor=actor)
+            elif path == '/calls/search':
                 result = await run_in_threadpool(management.calls, await read_body(request, 32768))
             elif path == '/accounts/search':
                 query = await read_body(request, 32768)
@@ -436,6 +451,8 @@ def create_management_app(gateway, *, token, execution_token, station_id, assets
                               "video_channel_status": channel["status"], "video_channel": channel,
                               "generation_status": generation_status(result, limits, channel, max_concurrent=gateway.effective_max_concurrent())}
             return reply(result)
+        except ProviderError as error:
+            return reply({"code": observation_error(error)}, 503)
         except GatewayError as error:
             return reply({"code": error.code.upper()}, error.status)
         except (ValidationError, ValueError, TypeError, RecursionError):
@@ -447,6 +464,7 @@ def create_management_app(gateway, *, token, execution_token, station_id, assets
         Route('/accounts/search', handle, methods=['POST']),
         Route('/accounts/{account_id}', handle, methods=['GET', 'PATCH', 'DELETE']),
         Route('/calls/search', handle, methods=['POST']),
+        Route('/calls/{request_id}/reconcile', handle, methods=['POST']),
         Route("/authorization/check", handle, methods=["POST"]),
         Route("/transactions/query", handle, methods=["POST"]),
         Route("/usage/query", handle, methods=["POST"]), Route("/limits", handle, methods=["GET", "PUT"]),
