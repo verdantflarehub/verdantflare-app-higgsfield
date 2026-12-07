@@ -37,7 +37,7 @@ class ReferenceTests(unittest.TestCase):
         self.assertEqual(create[-4:], ["--image-references", REMOTE, "--video-references", REMOTE])
         for flag in ("--draft", "--start-image", "--end-image", "t2v"):
             self.assertNotIn(flag, create)
-        for resolution in ("480p", "720p"):
+        for resolution in ("480p", "720p", "1080p"):
             full_r2v = Generation(model="seedance_2_5", prompt="dance", duration_seconds=4,
                                   resolution=resolution, mode="reference_to_video", references=[image, video])
             full_args = full_r2v.arguments("create", media_ids=[REMOTE, REMOTE])
@@ -59,7 +59,7 @@ class ReferenceTests(unittest.TestCase):
             return original(args, timeout)
         self.cli.run = run
         self.assertEqual(restored.status(task.request_id)["stage"], "remote_pending")
-        for changes in ({"mode": "text_to_video", "references": []}, {"resolution": "720p"},
+        for changes in ({"mode": "text_to_video", "references": []}, {"resolution": "720p"}, {"resolution": "1080p"},
                         {"duration_seconds": 3}, {"duration_seconds": 16}, {"references": [image] * 5}):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 Generation.model_validate({**gen.model_dump(), **changes})
@@ -210,6 +210,9 @@ class ReferenceTests(unittest.TestCase):
             Generation(model="minimax_h3", prompt="sky", duration_seconds=5, resolution="720p", mode="text_to_video")
         with self.assertRaises(ValidationError):
             Generation(model="seedance_2_5", prompt="sky", duration_seconds=5, resolution="2K", mode="text_to_video")
+        for non_1080p_model in ("wan3_0", "grok_video_v15_lite", "minimax_h3"):
+            with self.subTest(model=non_1080p_model), self.assertRaises(ValidationError):
+                Generation(model=non_1080p_model, prompt="sky", duration_seconds=5, resolution="1080p", mode="text_to_video")
 
         # Reject L2VA (end_source without source) and mixed frame + references
         with self.assertRaises(ValidationError):

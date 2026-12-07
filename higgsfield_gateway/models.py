@@ -67,7 +67,7 @@ class Generation(BaseModel):
     prompt: str = Field(min_length=1, max_length=10000)
     duration_seconds: int
     aspect_ratio: str = "16:9"
-    resolution: Literal["480p", "720p", "2K"] = "720p"
+    resolution: Literal["480p", "720p", "1080p", "2K"] = "720p"
     mode: Literal["text_to_video", "image_to_video", "first_last_frame_to_video", "reference_to_video"] = "text_to_video"
     source: SourceImage | None = None
     end_source: SourceImage | None = None
@@ -90,14 +90,17 @@ class Generation(BaseModel):
         if self.model == "minimax_h3":
             if self.resolution != "2K":
                 raise ValueError("unsupported_resolution")
-        else:
-            if self.resolution == "2K":
-                raise ValueError("unsupported_resolution")
-        if self.model == "seedance_2_5_draft":
+        elif self.model == "seedance_2_5_draft":
             if self.resolution != "480p":
                 raise ValueError("unsupported_resolution")
             if self.mode != "reference_to_video":
                 raise ValueError("reference_to_video_required")
+        elif self.model == "seedance_2_5":
+            if self.resolution not in {"480p", "720p", "1080p"}:
+                raise ValueError("unsupported_resolution")
+        else:
+            if self.resolution not in {"480p", "720p"}:
+                raise ValueError("unsupported_resolution")
         if self.mode == "image_to_video":
             if self.source is None or self.end_source is not None or self.references:
                 raise ValueError("mode_reference_mismatch")
