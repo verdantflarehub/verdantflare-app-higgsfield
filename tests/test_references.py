@@ -24,6 +24,20 @@ class ReferenceTests(unittest.TestCase):
     make_gateway = helpers.GatewayTest.make_gateway
     creates = helpers.GatewayTest.creates
 
+    def test_happy_wan_dance_quote_preserves_model_and_references(self):
+        video = ReferenceMedia(project_id=PROJECT, sha256="a" * 64, size=100, kind="video", format="mp4")
+        args = dict(model="happy_wan", prompt="dance", duration_seconds=7, aspect_ratio="9:16",
+                    resolution="720p", mode="reference_to_video",
+                    references=[self.image("red")[1], self.image("blue")[1], video])
+        generation = Generation(**args)
+        quote = generation.arguments("cost", media_ids=["identity", "scene", "motion"])
+        self.assertEqual(quote[:3], ["generate", "cost", "happy_wan"])
+        self.assertEqual(quote[-6:], ["--image-references", "identity", "--image-references", "scene",
+                                     "--video-references", "motion"])
+        for invalid in ({"duration_seconds": 16}, {"resolution": "2K"}, {"model": "happy_wan_prime"}):
+            with self.assertRaises(ValueError):
+                Generation(**{**args, **invalid})
+
     def test_draft_mixed_references_preserve_provider_mode_and_recovery(self):
         _, image = self.image("red")
         video = ReferenceMedia(project_id=PROJECT, sha256="a" * 64, size=100, kind="video", format="mp4")
