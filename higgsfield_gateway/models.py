@@ -9,9 +9,9 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 MODELS = {
     "seedance_2_5_draft": {"minimum_duration": 4, "maximum_duration": 15,
                          "ratios": ["16:9", "9:16", "4:3", "3:4", "1:1", "21:9"], "first_frame": False},
-    "happy_wan": {"minimum_duration": 2, "maximum_duration": 15,
+    "happy_wan": {"minimum_duration": 2, "maximum_duration": 45,
                   "ratios": ["16:9", "9:16", "4:3", "3:4", "1:1", "21:9"], "first_frame": False},
-    "magi_2": {"minimum_duration": 2, "maximum_duration": 15,
+    "magi_2": {"minimum_duration": 2, "maximum_duration": 30,
                   "ratios": ["16:9", "9:16", "4:3", "3:4", "1:1", "21:9"], "first_frame": False},
     "wan3_0": {"minimum_duration": 2, "maximum_duration": 30,
                "ratios": ["16:9", "9:16", "4:3", "3:4", "1:1"], "first_frame": False},

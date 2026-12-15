@@ -26,7 +26,7 @@ class ReferenceTests(unittest.TestCase):
 
     def test_magi_preserves_1080p_mixed_quote(self):
         video = ReferenceMedia(project_id=PROJECT, sha256="a" * 64, size=100, kind="video", format="mp4")
-        args = dict(model="magi_2", prompt="dance", duration_seconds=7, aspect_ratio="9:16",
+        args = dict(model="magi_2", prompt="dance", duration_seconds=30, aspect_ratio="9:16",
                     mode="reference_to_video", references=[self.image("red")[1], self.image("blue")[1], video])
         quote = Generation(**args, resolution="1080p").arguments("cost", media_ids=["a", "b", "c"])
         self.assertEqual(quote[:3], ["generate", "cost", "magi_2"])
@@ -34,10 +34,12 @@ class ReferenceTests(unittest.TestCase):
         self.assertEqual(quote[-6:], ["--image-references", "a", "--image-references", "b", "--video-references", "c"])
         with self.assertRaises(ValueError):
             Generation(**args, resolution="720p")
+        with self.assertRaises(ValueError):
+            Generation(**{**args, "duration_seconds": 31}, resolution="1080p")
 
     def test_happy_wan_dance_quote_preserves_model_and_references(self):
         video = ReferenceMedia(project_id=PROJECT, sha256="a" * 64, size=100, kind="video", format="mp4")
-        args = dict(model="happy_wan", prompt="dance", duration_seconds=7, aspect_ratio="9:16",
+        args = dict(model="happy_wan", prompt="dance", duration_seconds=45, aspect_ratio="9:16",
                     resolution="720p", mode="reference_to_video",
                     references=[self.image("red")[1], self.image("blue")[1], video])
         generation = Generation(**args)
@@ -45,7 +47,7 @@ class ReferenceTests(unittest.TestCase):
         self.assertEqual(quote[:3], ["generate", "cost", "happy_wan"])
         self.assertEqual(quote[-6:], ["--image-references", "identity", "--image-references", "scene",
                                      "--video-references", "motion"])
-        for invalid in ({"duration_seconds": 16}, {"resolution": "2K"}, {"model": "happy_wan_prime"}):
+        for invalid in ({"duration_seconds": 46}, {"resolution": "2K"}, {"model": "happy_wan_prime"}):
             with self.assertRaises(ValueError):
                 Generation(**{**args, **invalid})
 
@@ -85,7 +87,7 @@ class ReferenceTests(unittest.TestCase):
         self.cli.run = run
         self.assertEqual(restored.status(task.request_id)["stage"], "remote_pending")
         for changes in ({"mode": "text_to_video", "references": []}, {"resolution": "720p"}, {"resolution": "1080p"},
-                        {"duration_seconds": 3}, {"duration_seconds": 16}, {"references": [image] * 5}):
+                        {"duration_seconds": 3}, {"duration_seconds": 46}, {"references": [image] * 5}):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 Generation.model_validate({**gen.model_dump(), **changes})
 
