@@ -1,4 +1,4 @@
-"""Allowlisted official CLI calls with a fixed proxy and bounded private output."""
+"""Allowlisted official CLI calls with direct or authorized Network proxy egress and bounded private output."""
 from __future__ import annotations
 
 from contextlib import nullcontext
@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import time
+from urllib.parse import urlsplit
 
 from .refresh import snapshot, observe_success
 
@@ -22,17 +23,38 @@ class ProviderError(RuntimeError):
         super().__init__(code)
 
 
+def validate_proxy_url(proxy):
+    if proxy is None or proxy == "":
+        return None
+    if not isinstance(proxy, str) or any(c.isspace() or ord(c) < 32 for c in proxy):
+        raise ValueError("invalid_proxy_url")
+    parsed = urlsplit(proxy)
+    if (parsed.scheme not in {"http", "https"} or not parsed.hostname
+            or parsed.path not in {"", "/"} or parsed.query or parsed.fragment
+            or parsed.port is None or not 1 <= parsed.port <= 65535):
+        raise ValueError("invalid_proxy_url")
+    return proxy
+
+
 class CLI:
-    def __init__(self, executable: Path, state: Path, proxy: str = DMIT_PROXY):
-        if proxy != DMIT_PROXY:
-            raise ValueError("dmit_proxy_required")
-        self.executable, self.state, self.proxy = executable, state, proxy
+    def __init__(self, executable: Path, state: Path, proxy: str | None = None, *, proxy_resolver=None):
+        self.executable, self.state = executable, state
+        self._proxy = validate_proxy_url(proxy)
+        self.proxy_resolver = proxy_resolver
+
+    @property
+    def proxy(self) -> str | None:
+        if self.proxy_resolver is not None:
+            return validate_proxy_url(self.proxy_resolver())
+        return self._proxy
 
     def environment(self):
         env = {k: v for k, v in os.environ.items()
                if not k.upper().endswith("_PROXY") and not k.startswith("HIGGSFIELD_")}
-        for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
-            env[key] = self.proxy
+        resolved = self.proxy
+        if resolved:
+            for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+                env[key] = resolved
         env.update(NO_PROXY="localhost,127.0.0.1,::1", no_proxy="localhost,127.0.0.1,::1",
                    HIGGSFIELD_CREDENTIALS_PATH=str(self.state / "credentials.json"),
                    HIGGSFIELD_CONFIG_PATH=str(self.state / "config.json"),

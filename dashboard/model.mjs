@@ -80,11 +80,37 @@ export async function request(sdk, method, path, body, signal) {
   return response.data;
 }
 
+export function proxyValue(account) {
+  const proxy = account?.proxy;
+  return !proxy || proxy.mode === 'direct' ? 'none' : `${proxy.proxy_id}:${proxy.revision}`;
+}
+
+export function selectedProxy(value) {
+  if (!value || value === 'none') return {mode: 'direct'};
+  const [proxy_id, raw, ...extra] = String(value).split(':');
+  const revision = Number(raw);
+  if (extra.length || !/^[0-9a-f-]{36}$/.test(proxy_id) || !Number.isSafeInteger(revision) || revision < 1) {
+    throw new Error('INVALID_PROXY_SELECTION');
+  }
+  return {mode: 'proxy', proxy_id, revision};
+}
+
+export function proxyLabel(account, proxyItems = [], proxyLoadError = false) {
+  const proxy = account?.proxy;
+  if (!proxy || proxy.mode === 'direct') return '直连';
+  const matched = proxyItems.find(item => item.proxy_id === proxy.proxy_id);
+  if (!matched) return proxyLoadError ? '代理信息暂不可用' : '代理已不可用';
+  const expired = matched.expires_at && Date.parse(matched.expires_at) <= Date.now();
+  const suffix = matched.revision !== proxy.revision ? '（配置已变更）' : matched.status !== 'active' || expired ? '（当前不可用）' : '';
+  return `代理 · ${matched.name}${suffix}`;
+}
+
 // Manual monthly entitlement and the provider's total balance have different scopes.
-export function accountView(account, authorization = {}) {
+export function accountView(account, authorization = {}, proxyItems = [], proxyLoadError = false) {
   const r = account.registration || {}, known = value => value !== null && value !== undefined && value !== '';
   return {
     name: account.name, status: account.status === 'active' ? '启用' : account.status === 'disabled' ? '禁用' : '已删除',
+    proxy: proxyLabel(account, proxyItems, proxyLoadError),
     tier: r.membership_tier || '未登记',
     price: known(r.monthly_price_usd) ? `US$${r.monthly_price_usd}／月` : '',
     credits: known(r.remaining_credits) ? `${r.remaining_credits}${known(r.monthly_credits) ? ' / ' + r.monthly_credits : ''} Credits` : '未登记',
@@ -105,5 +131,9 @@ export function accountPayload(account, values) {
       ? (value === '' ? null : Number(value))
       : ['monthly_price_usd', 'remaining_credits', 'monthly_credits'].includes(field) ? (value === '' ? null : value) : value;
   }
-  return {expected_revision: account.revision, name: values.name.trim() || 'Higgsfield 账号', status: values.status || account.status, registration};
+  const payload = {expected_revision: account.revision, name: values.name.trim() || 'Higgsfield 账号', status: values.status || account.status, registration};
+  if (values.proxy !== undefined && values.proxy !== proxyValue(account)) {
+    payload.proxy = selectedProxy(values.proxy);
+  }
+  return payload;
 }

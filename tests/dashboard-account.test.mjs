@@ -40,9 +40,22 @@ test('account editor sends original revision and clears optional values without 
   assert.equal(payload.registration.remaining_credits,'0'); assert.equal(payload.registration.monthly_credits,null);
   assert.equal(payload.registration.video_concurrency,null); assert.equal(payload.registration.image_concurrency,8);
   assert.equal(payload.registration.membership_expiry,'');
+  assert.equal(payload.proxy, undefined);
+});
+test('account proxy selection supports direct and authorized proxy references',()=>{
+  const proxyId = '01a1262d-6404-7974-8699-f5cadbe9ee4e';
+  const proxies = [{proxy_id:proxyId, name:'Weyland USA', protocol:'socks5', status:'active', revision:2, expires_at:null}];
+  assert.equal(model.accountView(bound, overview.authorization, proxies).proxy, '直连');
+  const withProxy = {...bound, proxy:{mode:'proxy', proxy_id:proxyId, revision:2}};
+  assert.equal(model.accountView(withProxy, overview.authorization, proxies).proxy, '代理 · Weyland USA');
+  assert.equal(model.accountView({...bound, proxy:{mode:'proxy', proxy_id:proxyId, revision:1}}, overview.authorization, proxies).proxy, '代理 · Weyland USA（配置已变更）');
+  const switchedToProxy = model.accountPayload(bound, {name:'会员', proxy:`${proxyId}:2`});
+  assert.deepEqual(switchedToProxy.proxy, {mode:'proxy', proxy_id:proxyId, revision:2});
+  const switchedToDirect = model.accountPayload(withProxy, {name:'会员', proxy:'none'});
+  assert.deepEqual(switchedToDirect.proxy, {mode:'direct'});
 });
 test('background refresh does not overwrite dirty edit or advance its revision',async()=>{
-  const f = fixture(input=>({status:200,data:input.path === '/overview' ? overview : {items:[{...bound,revision:4,name:'另一个修改'}]}}));
+  const f = fixture(input=>({status:200,data:input.path === '/overview' ? overview : input.path === '/proxies' ? {schema_version:1, items:[]} : {items:[{...bound,revision:4,name:'另一个修改'}]}}));
   f.run('currentPage="account"; fillAccount(); accountDirty=true;');
   f.element('field:name').value='我的修改';
   assert.equal(await f.run('refresh()'),true);

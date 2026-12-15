@@ -212,15 +212,22 @@ class GatewayTest(unittest.TestCase):
         self.assertEqual(self.creates(), 1)
 
     def test_cli_proxy_cannot_be_overridden_by_environment(self):
-        cli = CLI(Path("hf"), self.root)
+        direct_cli = CLI(Path("hf"), self.root)
+        with patch.dict(os.environ, {"NO_PROXY": "*", "https_proxy": "http://wrong", "HTTPS_PROXY": "http://wrong", "HIGGSFIELD_API_URL": "http://wrong"}):
+            direct_env = direct_cli.environment()
+        self.assertNotIn("HTTPS_PROXY", direct_env)
+        self.assertNotIn("https_proxy", direct_env)
+        self.assertNotIn("*", direct_env["NO_PROXY"])
+        self.assertNotIn("HIGGSFIELD_API_URL", direct_env)
+        proxied_cli = CLI(Path("hf"), self.root, proxy=DMIT_PROXY)
         with patch.dict(os.environ, {"NO_PROXY": "*", "https_proxy": "http://wrong", "HIGGSFIELD_API_URL": "http://wrong"}):
-            env = cli.environment()
+            env = proxied_cli.environment()
         self.assertEqual(env["HTTPS_PROXY"], DMIT_PROXY)
         self.assertEqual(env["https_proxy"], DMIT_PROXY)
         self.assertNotIn("*", env["NO_PROXY"])
         self.assertNotIn("HIGGSFIELD_API_URL", env)
-        with self.assertRaisesRegex(ValueError, "dmit_proxy_required"):
-            CLI(Path("hf"), self.root, proxy="http://wrong")
+        with self.assertRaisesRegex(ValueError, "invalid_proxy_url"):
+            CLI(Path("hf"), self.root, proxy="socks5://unsupported:1081")
 
     def test_cli_create_keeps_original_receipt_through_interrupted_exit(self):
         receipt = self.gateway.receipts / request().request_id

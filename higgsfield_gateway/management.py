@@ -404,6 +404,8 @@ def create_management_app(gateway, *, token, execution_token, station_id, assets
                     decision=change.decision, evidence=change.evidence, remote_id=change.remote_id, actor=actor)
             elif path == '/calls/search':
                 result = await run_in_threadpool(management.calls, await read_body(request, 32768))
+            elif path == '/proxies':
+                result = await run_in_threadpool(gateway.list_proxies)
             elif path == '/accounts/search':
                 query = await read_body(request, 32768)
                 if set(query) - {'search', 'status', 'offset', 'limit'}:
@@ -425,7 +427,8 @@ def create_management_app(gateway, *, token, execution_token, station_id, assets
                     result = await run_in_threadpool(gateway.channel_account.get)
                 else:
                     result = await run_in_threadpool(gateway.channel_account.update, await read_body(request, 32768), actor,
-                                                    archive=request.method == 'DELETE')
+                                                    archive=request.method == 'DELETE',
+                                                    validate_proxy=gateway.validate_proxy_reference)
             elif path == "/limits":
                 if request.method == "PUT":
                     raise GatewayError("team_limits_retired", 410)
@@ -461,6 +464,7 @@ def create_management_app(gateway, *, token, execution_token, station_id, assets
             return reply({"code": "STORAGE_UNAVAILABLE"}, 503)
 
     app = Starlette(routes=[Route("/v1/activity", handle), Route("/overview", handle), Route("/authorization", handle),
+        Route('/proxies', handle, methods=['GET']),
         Route('/accounts/search', handle, methods=['POST']),
         Route('/accounts/{account_id}', handle, methods=['GET', 'PATCH', 'DELETE']),
         Route('/calls/search', handle, methods=['POST']),

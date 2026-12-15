@@ -4,6 +4,7 @@ from decimal import Decimal, InvalidOperation
 import json
 
 from .jobs import GatewayError, now
+from .network_proxies import proxy_reference
 
 
 def registration(value):
@@ -48,7 +49,8 @@ class BoundAccount:
             db.execute('CREATE TABLE IF NOT EXISTS channel_account (id INTEGER PRIMARY KEY CHECK(id=1), record TEXT NOT NULL)')
             db.execute('CREATE TABLE IF NOT EXISTS channel_account_audit (id INTEGER PRIMARY KEY, record TEXT NOT NULL)')
             initial = {'schema_version': 1, 'account_id': gateway.binding, 'name': 'Higgsfield 账号',
-                       'status': 'active', 'revision': 1, 'registration': {}, 'updated_at': now()}
+                       'status': 'active', 'revision': 1, 'proxy': {'mode': 'direct'},
+                       'registration': {}, 'updated_at': now()}
             db.execute('INSERT OR IGNORE INTO channel_account VALUES(1,?)', (json.dumps(initial),))
 
     @staticmethod
@@ -56,14 +58,16 @@ class BoundAccount:
         row = db.execute('SELECT record FROM channel_account WHERE id=1').fetchone()
         if not row:
             raise GatewayError('account_unavailable', 503)
-        return json.loads(row[0])
+        record = json.loads(row[0])
+        record['proxy'] = proxy_reference(record.get('proxy'))
+        return record
 
     def get(self):
         with self.gateway.db() as db:
             return self.read(db)
 
-    def update(self, value, actor, *, archive=False):
-        if not isinstance(value, dict) or set(value) - {'expected_revision', 'name', 'status', 'registration'}:
+    def update(self, value, actor, *, archive=False, validate_proxy=None):
+        if not isinstance(value, dict) or set(value) - {'expected_revision', 'name', 'status', 'registration', 'proxy'}:
             raise ValueError('invalid_account_request')
         if type(value.get('expected_revision')) is not int:
             raise ValueError('invalid_revision')
@@ -79,7 +83,11 @@ class BoundAccount:
             name = value.get('name', previous['name'])
             if not isinstance(name, str) or not name.strip() or len(name) > 200:
                 raise ValueError('invalid_name')
-            after = {**previous, 'status': status, 'name': name.strip(), 'revision': previous['revision'] + 1,
+            proxy = proxy_reference(value.get('proxy', previous['proxy']))
+            if not archive and 'proxy' in value and proxy != previous['proxy'] and validate_proxy is not None:
+                validate_proxy(proxy)
+            after = {**previous, 'status': status, 'name': name.strip(), 'proxy': proxy,
+                     'revision': previous['revision'] + 1,
                      'registration': registration(value.get('registration', previous['registration'])), 'updated_at': now()}
             db.execute('UPDATE channel_account SET record=? WHERE id=1', (json.dumps(after),))
             db.execute('INSERT INTO channel_account_audit(record) VALUES(?)',

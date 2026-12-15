@@ -20,6 +20,7 @@ from .credentials import lifetime_lock
 from .jobs import Gateway, GatewayError
 from .media import Media
 from .models import Generation, JobRequest, ReferenceMedia
+from .network_proxies import NetworkProxies
 
 logging.getLogger("httpx").setLevel(logging.WARNING)
 
@@ -29,16 +30,24 @@ def gateway_owner():
     """One credential owner for all listeners and their background checks."""
     os.umask(0o077)
     root = Path(os.environ.get("HIGGSFIELD_STATE_DIR", "/data/higgsfield"))
-    with lifetime_lock(root):
-        cli = CLI(Path(os.environ.get("HIGGSFIELD_CLI", "/usr/local/bin/hf")), root / "auth")
-        yield Gateway(root, cli,
-            binding=os.environ["HIGGSFIELD_BINDING_ID"], organization=os.environ["HIGGSFIELD_ORGANIZATION_ID"],
-            workspace=os.environ["HIGGSFIELD_WORKSPACE_ID"],
-            credit_limit=int(os.getenv("HIGGSFIELD_CREDIT_LIMIT", "0")),
-            submission_limit=int(os.getenv("HIGGSFIELD_SUBMISSION_LIMIT", "0")),
-            max_concurrent=None,
-            max_job_credits=None,
-            media=Media(root / "media"))
+    network_url = os.environ.get("HIGGSFIELD_NETWORK_URL", "").strip()
+    network_token = os.environ.get("HIGGSFIELD_NETWORK_TOKEN", "").strip()
+    network_proxies = NetworkProxies(network_url, network_token) if (network_url and network_token) else None
+    try:
+        with lifetime_lock(root):
+            cli = CLI(Path(os.environ.get("HIGGSFIELD_CLI", "/usr/local/bin/hf")), root / "auth")
+            yield Gateway(root, cli,
+                binding=os.environ["HIGGSFIELD_BINDING_ID"], organization=os.environ["HIGGSFIELD_ORGANIZATION_ID"],
+                workspace=os.environ["HIGGSFIELD_WORKSPACE_ID"],
+                credit_limit=int(os.getenv("HIGGSFIELD_CREDIT_LIMIT", "0")),
+                submission_limit=int(os.getenv("HIGGSFIELD_SUBMISSION_LIMIT", "0")),
+                max_concurrent=None,
+                max_job_credits=None,
+                media=Media(root / "media"),
+                network_proxies=network_proxies)
+    finally:
+        if network_proxies is not None:
+            network_proxies.close()
 
 
 def create_app(gateway=None, token=None):

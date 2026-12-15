@@ -41,7 +41,8 @@ def valid_transaction_cursor(value):
 class Gateway:
     def __init__(self, root: Path, cli, *, binding: str, organization: str,
                  workspace: str, credit_limit: int = 0, submission_limit: int = 0,
-                 max_concurrent: int | None = None, max_job_credits: int | None = None, media=None):
+                 max_concurrent: int | None = None, max_job_credits: int | None = None,
+                 media=None, network_proxies=None):
         if (min(credit_limit, submission_limit) < 0
                 or (max_concurrent is not None and max_concurrent < 0)
                 or (max_job_credits is not None and max_job_credits < 0)):
@@ -56,6 +57,7 @@ class Gateway:
         self.max_concurrent = max_concurrent if (max_concurrent is not None and max_concurrent > 0) else None
         self.max_job_credits = max_job_credits if (max_job_credits is not None and max_job_credits > 0) else None
         self.media = media
+        self.network_proxies = network_proxies
         self._lock = threading.RLock()
         root.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.inputs = Inputs(root / "inputs")
@@ -86,6 +88,27 @@ class Gateway:
         os.chmod(root / "jobs.sqlite3", 0o600)
         from .accounts import BoundAccount
         self.channel_account = BoundAccount(self)
+        if hasattr(self.cli, "proxy_resolver") and self.cli.proxy_resolver is None and getattr(self.cli, "_proxy", None) is None:
+            self.cli.proxy_resolver = self.resolve_proxy_url
+        if self.media is not None and hasattr(self.media, "proxy_resolver") and self.media.proxy_resolver is None and getattr(self.media, "_proxy", None) is None:
+            self.media.proxy_resolver = self.resolve_proxy_url
+
+    def list_proxies(self):
+        if self.network_proxies is None:
+            return {"schema_version": 1, "items": []}
+        return self.network_proxies.list(self.organization)
+
+    def validate_proxy_reference(self, reference: dict):
+        from .network_proxies import proxy_reference
+        ref = proxy_reference(reference)
+        if ref["mode"] == "direct":
+            return None
+        if self.network_proxies is None:
+            raise GatewayError("proxy_unavailable", 502)
+        return self.network_proxies.resolve_url(self.organization, ref)
+
+    def resolve_proxy_url(self) -> str | None:
+        return self.validate_proxy_reference(self.channel_account.get().get("proxy"))
 
     @contextmanager
     def db(self):

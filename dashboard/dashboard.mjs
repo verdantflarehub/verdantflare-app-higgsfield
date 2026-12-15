@@ -1,4 +1,4 @@
-import {errorCode, request, accountView, accountPayload, registrationFields, logSettlement, logQuery, observationStale, authorizationCheckState, transactionSummary, transactionNextCursor} from './model.mjs';
+import {errorCode, request, accountView, accountPayload, proxyValue, proxyLabel, registrationFields, logSettlement, logQuery, observationStale, authorizationCheckState, transactionSummary, transactionNextCursor} from './model.mjs';
 
 const root = document.getElementById('dashboard'), $ = id => root.querySelector(`#${id}`);
 const {appSDK: sdk, dashboardHost: bridge} = window.$wujie?.props || {};
@@ -8,6 +8,7 @@ let disposed = false, visible = true, overview = null, timer, observationTimer, 
 let readFailures = 0, readsStopped = false;
 let usageCursor = null, usageNext = null, usageReader, usageTotal = 0, usageFilters = {};
 let account = null, editingAccount = null, accountDirty = false, accountBusy = false, currentPage = "overview";
+let proxyItems = [], proxyLoadError = false, proxiesLoaded = false, proxyReader;
 let composing = false;
 let logView = 'local', transactions = null, transactionsReader, transactionPage = 0, transactionCursors = [null], transactionNext = null;
 let checkStarting = false, activeCheckId = null, checkMessage = '';
@@ -46,7 +47,7 @@ function failure(error, message) {
   if (denied(error)) {
     managementDenied = true; readsStopped = true; ++readVersion; clearTimeout(timer); stopObservationTimer();
     reader?.abort(); usageReader?.abort(); transactionsReader?.abort(); transactions = null;
-    overview = null; account = null; editingAccount = null; $('business').hidden = true;
+    overview = null; account = null; editingAccount = null; proxyReader?.abort(); $('business').hidden = true;
     notice('当前身份无权管理此渠道，或会话已失效。请从应用中心重新打开。');
   } else notice(message);
 }
@@ -72,6 +73,31 @@ function render() {
   text('checkState', checkState); text('refreshState', checkState);
   updateEditor(); size();
 }
+async function loadProxies(signal) {
+  if (disposed || managementDenied || !visible) return;
+  proxyReader?.abort();
+  const active = proxyReader = new AbortController();
+  const abort = () => active.abort();
+  signal?.addEventListener('abort', abort, {once: true});
+  try {
+    const data = await request(sdk, 'GET', '/proxies', undefined, active.signal);
+    if (disposed || managementDenied || !visible || proxyReader !== active) return;
+    proxyItems = Array.isArray(data?.items) ? data.items : [];
+    proxyLoadError = false;
+    proxiesLoaded = true;
+    renderAccount();
+    if (currentPage === 'account' && editingAccount) renderProxySelect(editingAccount);
+  } catch (error) {
+    if (disposed || managementDenied || !visible || proxyReader !== active) return;
+    proxyLoadError = true;
+    renderAccount();
+    if (currentPage === 'account' && editingAccount) renderProxySelect(editingAccount);
+    if (denied(error)) failure(error, '');
+  } finally {
+    signal?.removeEventListener('abort', abort);
+  }
+}
+
 async function refresh(automatic = false) {
   if (disposed || managementDenied || !visible || (automatic && readsStopped)) return false;
   if (!automatic) { readFailures = 0; readsStopped = false; }
@@ -84,6 +110,7 @@ async function refresh(automatic = false) {
     if (disposed || managementDenied || !visible || version !== readVersion) return;
     if (authorization) value.authorization = authorization;
     overview = value; account = accounts.items[0] || null;
+    if ((!proxiesLoaded && account?.proxy?.mode === 'proxy') || currentPage === 'account') void loadProxies();
     if (!activeCheckId && value.authorization.pending_check_id) activeCheckId = value.authorization.pending_check_id;
     if (activeCheckId && value.authorization.check_id === activeCheckId && ['completed', 'failed'].includes(value.authorization.check_status)) {
       const checkedId = activeCheckId;
@@ -256,13 +283,45 @@ async function loadUsage({offset = usageCursor || 0, applyFilters = false} = {})
   }
 }
 
+function renderProxySelect(target) {
+  const select = $('proxySelect');
+  if (!select?.replaceChildren) return;
+  const selected = proxyValue(target);
+  select.replaceChildren();
+  const direct = document.createElement('option');
+  direct.value = 'none';
+  direct.textContent = '直连（不使用代理）';
+  select.append(direct);
+  let found = selected === 'none';
+  for (const item of proxyItems) {
+    const value = `${item.proxy_id}:${item.revision}`;
+    const expired = item.expires_at && Date.parse(item.expires_at) <= Date.now();
+    const usable = item.status === 'active' && !expired;
+    if (!usable && value !== selected) continue;
+    const option = document.createElement('option');
+    option.value = value;
+    option.textContent = `${item.name}（${item.protocol.toUpperCase()}${usable ? '' : ' · 当前不可用'}）`;
+    if (!usable) option.disabled = true;
+    select.append(option);
+    if (value === selected) found = true;
+  }
+  if (!found && selected !== 'none') {
+    const staleOption = document.createElement('option');
+    staleOption.value = selected;
+    staleOption.textContent = `${proxyLabel(target, proxyItems, proxyLoadError)}（保留当前绑定）`;
+    select.append(staleOption);
+  }
+  select.value = selected;
+  $('proxyLoadNote').hidden = !proxyLoadError;
+}
+
 function renderAccount() {
   if (managementDenied || disposed) return;
   text('accountCount', `${account ? 1 : 0} 个账号`);
   $('accountCard').hidden = !account; $('accountEmpty').hidden = Boolean(account);
   if (!account) return;
-  const view = accountView(account, overview.authorization);
-  for (const [id, key] of Object.entries({accountName:'name',accountStatus:'status',membershipTier:'tier',membershipPrice:'price',membershipCredits:'credits',membershipQuota:'quota',membershipExpiry:'expiry',membershipConcurrency:'concurrency',providerBalance:'providerBalance',providerPlan:'providerPlan'})) text(id, view[key]);
+  const view = accountView(account, overview.authorization, proxyItems, proxyLoadError);
+  for (const [id, key] of Object.entries({accountName:'name',accountStatus:'status',accountProxy:'proxy',membershipTier:'tier',membershipPrice:'price',membershipCredits:'credits',membershipQuota:'quota',membershipExpiry:'expiry',membershipConcurrency:'concurrency',providerBalance:'providerBalance',providerPlan:'providerPlan'})) text(id, view[key]);
   const authorization = overview.authorization, stale = observationStale(authorization);
   text('balanceObserved', authorization.last_success?.observed_at ? time(authorization.last_success.observed_at) : '尚无成功记录');
   text('balanceAttempt', authorization.observed_at ? time(authorization.observed_at) : '尚无记录');
@@ -278,9 +337,11 @@ function renderAccount() {
 function fillAccount(force = false) {
   if (!account || (editingAccount && !force)) return;
   editingAccount = structuredClone(account);
+  renderProxySelect(editingAccount);
   const form = $('accountForm');
   for (const field of registrationFields) form.elements.namedItem(field).value = account.registration?.[field] ?? '';
   form.elements.namedItem('name').value = account.name;
+  if (form.elements.namedItem('proxy')) form.elements.namedItem('proxy').value = proxyValue(editingAccount);
   accountDirty = false; updateEditor();
 }
 async function mutateAccount(method, value, source = account) {
@@ -295,7 +356,10 @@ async function mutateAccount(method, value, source = account) {
     await refresh(); return true;
   } catch (error) {
     if (!disposed && !managementDenied) {
-      const message = error.status === 409 ? '账号已被修改，请重新读取后核对。已保留填写内容。' : '保存未确认，已保留填写内容。请重新读取账号核对结果。';
+      const code = errorCode(error);
+      const message = error.status === 409 ? '账号已被修改，请重新读取后核对。已保留填写内容。'
+        : code === 'PROXY_UNAVAILABLE' ? '所选代理暂不可用或配置已变更，请重新选择或切为直连；未自动切换出口。'
+        : '保存未确认，已保留填写内容。请重新读取账号核对结果。';
       failure(error, message); text('accountSaveState', message);
     }
     return false;
@@ -322,7 +386,7 @@ function route(value) {
   $('breadcrumbOverviewSep').hidden = !isSubpage;
   $('breadcrumbOverview').hidden = !isSubpage;
   text('breadcrumbPage', page === 'account' ? '编辑账号' : page === 'authorization' ? '连接会员' : page === 'usage' ? '日志' : '概览');
-  if (page === 'account') fillAccount();
+  if (page === 'account') { void loadProxies(); fillAccount(); }
   if (page === 'usage') selectLogView(logView);
   size();
 }
@@ -394,14 +458,14 @@ if (!sdk?.app || !sdk?.theme || !sdk?.navigation?.get || !bridge) {
   const resize = new ResizeObserver(size); resize.observe(root);
   function dispose() {
     if (disposed) return;
-    disposed = true; clearTimeout(timer); stopObservationTimer(); reader?.abort(); usageReader?.abort(); transactionsReader?.abort(); events.abort(); resize.disconnect();
+    disposed = true; clearTimeout(timer); stopObservationTimer(); reader?.abort(); proxyReader?.abort(); usageReader?.abort(); transactionsReader?.abort(); events.abort(); resize.disconnect();
     for (const stop of unsubscribe) stop();
     for (const id of ['connect', 'copy', 'check', 'usageFirst', 'usagePrevious', 'usageNext', 'transactionsReload', 'transactionsRefresh', 'transactionsFirst', 'transactionsPrevious', 'transactionsNext']) $(id).onclick = null;
     $('business').hidden = true; overview = null; transactions = null;
   }
   unsubscribe.push(sdk.lifecycle.subscribe(event => {
     if (event === 'dispose') { dispose(); return; }
-    if (event === 'hidden') { setVisible(false); ++readVersion; clearTimeout(timer); reader?.abort(); usageReader?.abort(); transactionsReader?.abort(); }
+    if (event === 'hidden') { setVisible(false); ++readVersion; clearTimeout(timer); reader?.abort(); proxyReader?.abort(); usageReader?.abort(); transactionsReader?.abort(); }
     if (event === 'active') { setVisible(true); void refresh(); route(sdk.navigation.get()); }
   }));
   route(sdk.navigation.get()); updateEditor(); bridge.ready(); void refresh();

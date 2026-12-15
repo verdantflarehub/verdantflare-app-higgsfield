@@ -11,19 +11,28 @@ import socket
 import subprocess
 from urllib.parse import urlsplit
 
+from contextlib import nullcontext
 import httpx
 
-from .cli import DMIT_PROXY, ProviderError
+from .cli import DMIT_PROXY, ProviderError, validate_proxy_url
 from .credentials import atomic_json
 
 
 class Media:
-    def __init__(self, root: Path, client=None, hosts=None):
+    def __init__(self, root: Path, client=None, hosts=None, *, proxy: str | None = None, proxy_resolver=None):
         self.root = root
         root.mkdir(parents=True, exist_ok=True, mode=0o700)
-        self.client = client or httpx.Client(proxy=DMIT_PROXY, trust_env=False, follow_redirects=False,
-                                             timeout=httpx.Timeout(120, connect=15))
+        self.client = client
+        self._proxy = validate_proxy_url(proxy)
+        self.proxy_resolver = proxy_resolver
         self.hosts = frozenset(hosts or {"d8j0ntlcm91z4.cloudfront.net"})
+
+    def _http_client(self):
+        if self.client is not None:
+            return nullcontext(self.client)
+        resolved = validate_proxy_url(self.proxy_resolver()) if self.proxy_resolver is not None else self._proxy
+        return httpx.Client(proxy=resolved, trust_env=False, follow_redirects=False,
+                            timeout=httpx.Timeout(120, connect=15))
 
     def path(self, identity):
         if not re.fullmatch(r"video_task_[0-9a-f]{32}", identity):
@@ -57,7 +66,7 @@ class Media:
         temporary = path.with_suffix(".part")
         try:
             digest, size = hashlib.sha256(), 0
-            with self.client.stream("GET", url, headers={"Accept": "video/mp4"}) as response:
+            with self._http_client() as http_client, http_client.stream("GET", url, headers={"Accept": "video/mp4"}) as response:
                 response.raise_for_status()
                 if response.status_code != 200 or response.headers.get("content-type", "").split(";")[0] not in {"video/mp4", "application/octet-stream"}:
                     raise ProviderError("media_type_invalid")

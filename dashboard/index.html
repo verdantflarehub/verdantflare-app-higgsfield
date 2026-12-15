@@ -4,7 +4,7 @@
 <title>Higgsfield 会员渠道管理</title><link rel="stylesheet" href="./dashboard.css"></head>
 <body data-embedded="true"><main id="dashboard" class="hf-workspace">
 <nav id="breadcrumb" class="hf-breadcrumb" aria-label="面包屑"><button id="breadcrumbHome" class="hf-button" data-route="overview">Higgsfield</button><span id="breadcrumbOverviewSep" aria-hidden="true" hidden>/</span><button id="breadcrumbOverview" class="hf-button" data-route="overview" hidden>概览</button><span aria-hidden="true">/</span><span id="breadcrumbPage" aria-current="page">概览</span></nav>
-<header class="hf-heading"><div class="hf-brand"><span class="hf-brand-mark" aria-hidden="true"><svg viewBox="0 0 1200 1200" aria-hidden="true"><rect width="1200" height="1200" rx="260" fill="#D1FE17"/><path d="M518.627 654.442C604.248 654.442 666.091 700.391 666.091 817.428V1014.43H517.878V852.456C517.878 803.005 496.597 780.728 456.43 780.728C416.263 780.728 395.98 804.262 395.98 852.456V1014.43H246.27V390.692H395.98V568.526L392.484 720.239C408.771 679.23 451.434 654.442 518.627 654.442ZM879.092 507.479H968.27V627.515H879.092V1014.43H729.393V627.515H648.662V507.479H729.393V488.724C729.393 386.699 784.08 327.678 906.849 327.678C928.88 327.678 967.772 329.43 992.295 335.43L992.548 446.208C973.529 441.208 947.503 439.95 930.888 439.95C897.855 439.95 879.092 454.961 879.092 490.22V507.479Z" fill="black"/></svg></span><div><h1>Higgsfield</h1><p class="hf-muted">会员渠道 · 官方授权 · 固定出口</p></div></div></header>
+<header class="hf-heading"><div class="hf-brand"><span class="hf-brand-mark" aria-hidden="true"><svg viewBox="0 0 1200 1200" aria-hidden="true"><rect width="1200" height="1200" rx="260" fill="#D1FE17"/><path d="M518.627 654.442C604.248 654.442 666.091 700.391 666.091 817.428V1014.43H517.878V852.456C517.878 803.005 496.597 780.728 456.43 780.728C416.263 780.728 395.98 804.262 395.98 852.456V1014.43H246.27V390.692H395.98V568.526L392.484 720.239C408.771 679.23 451.434 654.442 518.627 654.442ZM879.092 507.479H968.27V627.515H879.092V1014.43H729.393V627.515H648.662V507.479H729.393V488.724C729.393 386.699 784.08 327.678 906.849 327.678C928.88 327.678 967.772 329.43 992.295 335.43L992.548 446.208C973.529 441.208 947.503 439.95 930.888 439.95C897.855 439.95 879.092 454.961 879.092 490.22V507.479Z" fill="black"/></svg></span><div><h1>Higgsfield</h1><p class="hf-muted">会员渠道 · 官方授权 · 动态网络出口</p></div></div></header>
 <nav id="appTabs" class="hf-tabs" aria-label="Higgsfield 应用导航">
   <button data-route="overview">概览</button><button data-route="log">日志</button>
 </nav>
@@ -15,7 +15,7 @@
   <div class="hf-title-row"><div><h2>账号概览</h2><p id="accountCount" class="hf-muted">1 个账号</p></div><button class="hf-button primary" data-route="accounts/new">＋ 连接会员</button></div>
   <p id="accountEmpty" class="hf-state" hidden>还没有账号。点击上方按钮连接会员。</p>
   <article id="accountCard" class="hf-panel">
-    <div class="hf-title-row"><div><h2><span id="accountName"></span> <span id="accountStatus" class="hf-tag" role="status"></span></h2><p class="hf-muted"><span id="authState"></span> · 固定出口</p></div><div class="hf-title-actions">
+    <div class="hf-title-row"><div><h2><span id="accountName"></span> <span id="accountStatus" class="hf-tag" role="status"></span></h2><p class="hf-muted"><span id="authState"></span> · 网络出口：<span id="accountProxy">直连</span></p></div><div class="hf-title-actions">
     <button id="accountRefresh" class="hf-button hf-icon" title="更新" aria-label="更新"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5M6 6a8 8 0 0 1 14 6M4 12a8 8 0 0 0 14 6"/></svg></button>
     <button id="accountEdit" class="hf-button hf-icon" title="编辑" aria-label="编辑"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m16 3 5 5-12 12-6 1 1-6ZM13 6l5 5"/></svg></button>
     <button id="accountToggle" class="hf-button hf-icon" title="禁用账号" aria-label="禁用账号"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v9M6 5a9 9 0 1 0 12 0"/></svg></button>
@@ -35,6 +35,7 @@
 <section data-page="account" hidden><h2 tabindex="-1" id="accountEditorTitle">编辑账号</h2>
 <form id="accountForm" class="hf-panel hf-spacing"><div class="hf-form-grid">
 <label>显示名称<input name="name" maxlength="200" placeholder="留空自动命名"></label>
+<label>网络出口<select id="proxySelect" name="proxy"><option value="none">直连（不使用代理）</option></select><small id="proxyLoadNote" class="hf-muted" hidden>代理列表暂不可用，已保留原选择。</small></label>
 <label>会员等级<input name="membership_tier" maxlength="2000" placeholder="未登记"></label>
 <label>剩余积分（Credits）<input name="remaining_credits" type="number" min="0" step="any" placeholder="未登记"></label>
 <label>月度配额（Credits）<input name="monthly_credits" type="number" min="0" step="any" placeholder="未登记"></label>
