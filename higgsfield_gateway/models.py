@@ -11,6 +11,8 @@ MODELS = {
                          "ratios": ["16:9", "9:16", "4:3", "3:4", "1:1", "21:9"], "first_frame": False},
     "happy_wan": {"minimum_duration": 2, "maximum_duration": 15,
                   "ratios": ["16:9", "9:16", "4:3", "3:4", "1:1", "21:9"], "first_frame": False},
+    "magi_2": {"minimum_duration": 2, "maximum_duration": 15,
+                  "ratios": ["16:9", "9:16", "4:3", "3:4", "1:1", "21:9"], "first_frame": False},
     "wan3_0": {"minimum_duration": 2, "maximum_duration": 30,
                "ratios": ["16:9", "9:16", "4:3", "3:4", "1:1"], "first_frame": False},
     "grok_video_v15_lite": {"minimum_duration": 2, "maximum_duration": 15,
@@ -65,7 +67,7 @@ class ReferenceMedia(BaseModel):
 
 class Generation(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    model: Literal["grok_video_v15_lite", "seedance_2_5", "seedance_2_5_draft", "happy_wan", "wan3_0", "minimax_h3"]
+    model: Literal["grok_video_v15_lite", "seedance_2_5", "seedance_2_5_draft", "magi_2", "happy_wan", "wan3_0", "minimax_h3"]
     prompt: str = Field(min_length=1, max_length=10000)
     duration_seconds: int
     aspect_ratio: str = "16:9"
@@ -92,6 +94,9 @@ class Generation(BaseModel):
         if self.model == "minimax_h3":
             if self.resolution != "2K":
                 raise ValueError("unsupported_resolution")
+        elif self.model == "magi_2":
+            if self.resolution != "1080p":
+                raise ValueError("unsupported_resolution")
         elif self.model == "seedance_2_5_draft":
             if self.resolution != "480p":
                 raise ValueError("unsupported_resolution")
@@ -116,7 +121,7 @@ class Generation(BaseModel):
         elif self.mode == "reference_to_video":
             if not self.references or self.source is not None or self.end_source is not None:
                 raise ValueError("mode_reference_mismatch")
-            if self.model not in {"happy_wan", "wan3_0", "seedance_2_5", "seedance_2_5_draft", "minimax_h3"}:
+            if self.model not in {"magi_2", "happy_wan", "wan3_0", "seedance_2_5", "seedance_2_5_draft", "minimax_h3"}:
                 raise ValueError("unsupported_references")
             max_images = 9 if self.model == "minimax_h3" else 4
             max_videos = 3 if self.model == "minimax_h3" else 1
