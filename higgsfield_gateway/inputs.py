@@ -49,6 +49,20 @@ class Inputs:
                         image.width * image.height > 16 * 1024 * 1024):
                     raise ValueError("invalid_reference_image")
                 image.verify()
+        elif reference.kind == "audio":
+            try:
+                result = subprocess.run(["ffprobe", "-v", "error", "-protocol_whitelist", "file",
+                    "-f", reference.format, "-show_entries", "stream=codec_type,codec_name,channels:format=duration",
+                    "-of", "json", str(path)], capture_output=True, timeout=30, check=True)
+                data = json.loads(result.stdout)
+                stream, = data["streams"]
+                codec = stream["codec_name"]
+                if (stream["codec_type"] != "audio" or stream["channels"] not in (1, 2)
+                        or not 2 <= float(data["format"]["duration"]) <= 15.001
+                        or not (codec.startswith("pcm_") if reference.format == "wav" else codec == "mp3")):
+                    raise ValueError("invalid_reference_audio")
+            except (subprocess.SubprocessError, KeyError, TypeError, ValueError) as exc:
+                raise ValueError("invalid_reference_audio") from exc
         else:
             # Local MP4 only: disable external protocols and bound decoder work.
             try:

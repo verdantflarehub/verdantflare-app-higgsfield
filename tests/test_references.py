@@ -24,6 +24,26 @@ class ReferenceTests(unittest.TestCase):
     make_gateway = helpers.GatewayTest.make_gateway
     creates = helpers.GatewayTest.creates
 
+    def test_happy_wan_reference_limits_and_audio(self):
+        image = self.image("red")[1]
+        audio = ReferenceMedia(project_id=PROJECT, sha256="a" * 64, size=100, kind="audio", format="wav")
+        video = ReferenceMedia(project_id=PROJECT, sha256="b" * 64, size=100, kind="video", format="mp4")
+        args = dict(prompt="dance", duration_seconds=5, aspect_ratio="16:9",
+                    resolution="720p", mode="reference_to_video")
+        take = Generation(model="happy_wan", references=[image] * 6 + [audio], **args)
+        ids = [str(i) for i in range(7)]
+        for op in ("cost", "create"):
+            self.assertEqual(take.arguments(op, media_ids=ids)[-14:],
+                [v for i in ids[:6] for v in ("--image-references", i)] + ["--audio-references", "6"])
+        Generation(model="happy_wan", references=[image]*50 + [video]*10 + [audio]*10, **args)
+        for refs in ([image]*51, [audio]*11, [video]*11):
+            with self.assertRaises(ValueError):
+                Generation(model="happy_wan", references=refs, **args)
+        with self.assertRaises(ValueError):
+            Generation(model="wan3_0", references=[audio], **args)
+        with self.assertRaises(ValueError):
+            ReferenceMedia(**{**audio.model_dump(), "format": "mp4"})
+
     def test_magi_preserves_1080p_mixed_quote(self):
         video = ReferenceMedia(project_id=PROJECT, sha256="a" * 64, size=100, kind="video", format="mp4")
         args = dict(model="magi_2", prompt="dance", duration_seconds=30, aspect_ratio="9:16",

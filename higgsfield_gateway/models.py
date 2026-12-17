@@ -55,12 +55,13 @@ class ReferenceMedia(BaseModel):
     project_id: str = Field(pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     size: int = Field(gt=0, le=128 * 1024 * 1024)
-    kind: Literal["image", "video"]
-    format: Literal["png", "jpeg", "webp", "mp4"]
+    kind: Literal["image", "video", "audio"]
+    format: Literal["png", "jpeg", "webp", "mp4", "wav", "mp3"]
 
     @model_validator(mode="after")
     def media_type(self):
-        if (self.kind == "video") != (self.format == "mp4") or (self.kind == "image" and self.size > 10 * 1024 * 1024):
+        formats = {"image": {"png", "jpeg", "webp"}, "video": {"mp4"}, "audio": {"wav", "mp3"}}
+        if self.format not in formats[self.kind] or (self.kind != "video" and self.size > 10 * 1024 * 1024):
             raise ValueError("invalid_reference_media")
         return self
 
@@ -75,7 +76,7 @@ class Generation(BaseModel):
     mode: Literal["text_to_video", "image_to_video", "first_last_frame_to_video", "reference_to_video"] = "text_to_video"
     source: SourceImage | None = None
     end_source: SourceImage | None = None
-    references: list[ReferenceMedia] = Field(default_factory=list, max_length=12)
+    references: list[ReferenceMedia] = Field(default_factory=list, max_length=70)
 
     @field_validator("prompt")
     @classmethod
@@ -123,9 +124,9 @@ class Generation(BaseModel):
                 raise ValueError("mode_reference_mismatch")
             if self.model not in {"magi_2", "happy_wan", "wan3_0", "seedance_2_5", "seedance_2_5_draft", "minimax_h3"}:
                 raise ValueError("unsupported_references")
-            max_images = 9 if self.model == "minimax_h3" else 4
-            max_videos = 3 if self.model == "minimax_h3" else 1
-            if sum(r.kind == "image" for r in self.references) > max_images or sum(r.kind == "video" for r in self.references) > max_videos:
+            limits = {"happy_wan": (50, 10, 10), "minimax_h3": (9, 3, 0)}.get(self.model, (4, 1, 0))
+            if any(sum(r.kind == kind for r in self.references) > limit
+                   for kind, limit in zip(("image", "video", "audio"), limits)):
                 raise ValueError("unsupported_references")
             if len({r.project_id for r in self.references}) != 1:
                 raise ValueError("reference_project_mismatch")
@@ -148,7 +149,7 @@ class Generation(BaseModel):
             if media_ids is None or len(media_ids) != len(self.references):
                 raise ValueError("reference_upload_required")
             for reference, identity in zip(self.references, media_ids):
-                result.extend(["--image-references" if reference.kind == "image" else "--video-references", identity])
+                result.extend([f"--{reference.kind}-references", identity])
         return result
 
 
