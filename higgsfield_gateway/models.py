@@ -7,6 +7,9 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 MODELS = {
+    "kling_4_5_preview": {"minimum_duration": 3, "maximum_duration": 45,
+                          "ratios": ["16:9", "9:16", "4:3", "3:4", "1:1", "21:9"],
+                          "first_frame": True, "last_frame": True},
     "seedance_2_5_draft": {"minimum_duration": 4, "maximum_duration": 15,
                          "ratios": ["16:9", "9:16", "4:3", "3:4", "1:1", "21:9"], "first_frame": False},
     "happy_wan": {"minimum_duration": 2, "maximum_duration": 45,
@@ -68,7 +71,7 @@ class ReferenceMedia(BaseModel):
 
 class Generation(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    model: Literal["grok_video_v15_lite", "seedance_2_5", "seedance_2_5_draft", "magi_2", "happy_wan", "wan3_0", "minimax_h3"]
+    model: Literal["kling_4_5_preview", "grok_video_v15_lite", "seedance_2_5", "seedance_2_5_draft", "magi_2", "happy_wan", "wan3_0", "minimax_h3"]
     prompt: str = Field(min_length=1, max_length=10000)
     duration_seconds: int
     aspect_ratio: str = "16:9"
@@ -92,7 +95,10 @@ class Generation(BaseModel):
             raise ValueError("unsupported_duration")
         if self.aspect_ratio not in model["ratios"]:
             raise ValueError("unsupported_aspect_ratio")
-        if self.model == "minimax_h3":
+        if self.model == "kling_4_5_preview":
+            if self.resolution not in {"480p", "1080p"}:
+                raise ValueError("unsupported_resolution")
+        elif self.model == "minimax_h3":
             if self.resolution != "2K":
                 raise ValueError("unsupported_resolution")
         elif self.model == "magi_2":
@@ -139,6 +145,8 @@ class Generation(BaseModel):
         result = ["generate", operation, provider_model(self.model), "--prompt", self.prompt,
                   "--duration", str(self.duration_seconds), "--resolution", self.resolution,
                   "--aspect_ratio", self.aspect_ratio]
+        if self.model == "kling_4_5_preview" and self.resolution == "480p":
+            result.extend(["--draft", "true"])
         if self.model in {"seedance_2_5", "seedance_2_5_draft"}:
             result.extend(["--mode", "omni_reference" if self.mode == "reference_to_video" else "t2v"])
         if source_path is not None:
