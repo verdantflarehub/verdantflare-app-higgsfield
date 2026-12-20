@@ -82,6 +82,10 @@ class Gateway:
             # Any process death after durable intent may already have spent credits.
             for row in db.execute("SELECT record FROM jobs").fetchall():
                 record = json.loads(row[0])
+                if record["stage"] == "collecting":
+                    record.update(status="failed", stage="collection_failed", error="collection_interrupted",
+                                  generation_state="completed", updated_at=now())
+                    self.save(db, record)
                 if record["stage"] == "submitting":
                     record.update(stage="submission_unknown", error="submission_unknown", updated_at=now())
                     self.save(db, record)
@@ -523,6 +527,12 @@ class Gateway:
                 self.reconcile(record["request_id"], remote_id=identity, evidence="original_cli_create_receipt",
                                decision="accepted", actor={"service": "higgsfield_gateway"})
                 record = self.load(request_id)
+            if record["stage"] == "collecting":
+                # A journal write may have failed after the initial fetch.
+                record.update(status="failed", stage="collection_failed", error="collection_interrupted",
+                              generation_state="completed", updated_at=now())
+                with self.db() as db:
+                    self.save(db, record)
             if record["status"] in {"completed", "failed"}:
                 return self.public(record)
             self.check_binding()
@@ -531,22 +541,13 @@ class Gateway:
                 raise ProviderError("provider_protocol_error")
             status = data.get("status")
             if status == "completed":
-                if self.media is None:
-                    raise GatewayError("media_collector_unavailable", 503)
-                record.update(stage="collecting", updated_at=now())
-                with self.db() as db:
-                    self.save(db, record)
-                try:
-                    result = self.media.collect(request_id, data.get("result_url"), record["generation"])
-                except ProviderError as error:
-                    if error.code != "media_contract_mismatch":
-                        raise
-                    record.update(status="failed", stage="media_rejected", error=error.code)
-                else:
-                    record.update(status="completed", stage="completed", media=result, error=None)
+                self.collect_result(record, data.get("result_url"))
             elif status in {"nsfw", "moderated"}:
                 record.update(status="failed", stage="failed", error="provider_content_blocked")
-            elif status in {"failed", "cancelled", "canceled", "error"}:
+            elif status in {"cancelled", "canceled"}:
+                record.update(status="failed", stage="cancelled", generation_state="cancelled",
+                              error="provider_cancelled")
+            elif status in {"failed", "error"}:
                 record.update(status="failed", stage="failed", error="provider_generation_failed")
             elif status in {"pending", "queued", "running", "processing", "in_progress", "created"}:
                 record.update(stage="remote_pending")
@@ -557,11 +558,100 @@ class Gateway:
                 self.save(db, record)
             return self.public(record)
 
+    def recover(self, request_id, operation_id):
+        # Caller is the authenticated domain service after a user action.
+        # Persist the attempt before any external call, including a status GET.
+        if not isinstance(operation_id, str) or not re.fullmatch(r"[0-9a-f]{32}", operation_id):
+            raise GatewayError("invalid_operation", 400)
+        with self._lock:
+            record = self.load(request_id)
+            if not record.get("remote_id") or record["binding_id"] != self.binding:
+                raise GatewayError("recovery_unavailable")
+            attempts = record.setdefault("recoveries", {})
+            inspecting = record["stage"] == "inspection_incomplete"
+            if operation_id in attempts or (record.get("media") and not inspecting):
+                return self.public(record)
+            if record["stage"] not in {"media_rejected", "collection_failed", "inspection_incomplete"}:
+                raise GatewayError("recovery_unavailable")
+            attempt = dict(started_at=now(), previous_stage=record["stage"], previous_error=record.get("error"))
+            attempts[operation_id] = attempt
+            with self.db() as db:
+                self.save(db, record)
+            try:
+                self.check_binding()
+                if self.media is None:
+                    raise ProviderError("media_collector_unavailable")
+                url = None
+                path = self.media.path(request_id)
+                if not path.exists() and not path.with_suffix(".staged").exists():
+                    if inspecting:
+                        raise ProviderError("media_integrity_failed")
+                    data = self.cli.run(["generate", "get", record["remote_id"]])
+                    if (not isinstance(data, dict) or data.get("id") != record["remote_id"]
+                            or data.get("job_type") != provider_model(record["generation"]["model"])
+                            or data.get("status") != "completed"):
+                        raise ProviderError("original_not_confirmed")
+                    url = data.get("result_url")
+                self.collect_result(record, url)
+            except (OSError, ProviderError, GatewayError) as exc:
+                code = getattr(exc, "code", "media_collection_failed")
+                record.update(status="failed", stage="collection_failed", error=code)
+            attempt.update(finished_at=now(), stage=record["stage"], error=record.get("error"))
+            record["updated_at"] = attempt["finished_at"]
+            with self.db() as db:
+                self.save(db, record)
+            return self.public(record)
+
+    def collect_result(self, record, url):
+        record.update(stage="collecting", generation_state="completed", updated_at=now())
+        with self.db() as db:
+            self.save(db, record)
+        try:
+            if self.media is None:
+                raise ProviderError("media_collector_unavailable")
+            result = self.media.collect(record["request_id"], url, record["generation"])
+        except (ProviderError, OSError, ValueError, KeyError) as exc:
+            code = exc.code if isinstance(exc, ProviderError) else "media_collection_failed"
+            record.update(status="failed", stage="collection_failed", error=code)
+            return
+        record["media"] = result
+        if result.get("integrity") != "passed":
+            record.update(status="failed", stage="inspection_incomplete", error="media_integrity_unverified")
+        elif result.get("validation") == "mismatch":
+            # Preserve the legacy failure gate for clients that only check status.
+            record.update(status="failed", stage="original_only", error="media_contract_mismatch")
+        elif result.get("validation") == "passed":
+            record.update(status="completed", stage="completed", error=None)
+        else:
+            record.update(status="failed", stage="inspection_incomplete", error="media_validation_pending")
+
     @staticmethod
     def public(record):
         keys = ("request_id", "binding_id", "status", "stage", "remote_id", "quoted_credits",
                 "created_at", "updated_at", "error", "media")
-        return {key: record[key] for key in keys if key in record}
+        result = {key: record[key] for key in keys if key in record}
+        stage = record["stage"]
+        media = record.get("media") or {}
+        generation = record.get("generation_state", {
+            "remote_pending": "pending", "failed": "failed", "completed": "completed",
+            "media_rejected": "completed", "collecting": "completed",
+        }.get(stage, "unknown"))
+        # The gateway holds a transfer copy. Only the domain service can attest
+        # that an immutable Artifact version has been committed for this output.
+        collection = ("staged" if media else "failed" if stage in {"media_rejected", "collection_failed"}
+                      else "collecting" if stage == "collecting" else "pending")
+        result["lifecycle"] = {
+            "acceptance": "accepted" if record.get("remote_id") else
+                          "rejected" if stage == "not_accepted" else "unknown",
+            "generation": generation, "collection": collection,
+            "integrity": media.get("integrity", "unverified"),
+            "validation": media.get("validation", "pending"),
+            "cancellation": "confirmed" if stage == "cancelled" else "unknown",
+            "price_ceiling": record.get("price_ceiling"),
+            "charged_credits": record.get("charged_credits"),
+            "refunded_credits": record.get("refunded_credits"),
+        }
+        return result
 
     def capabilities(self):
         limits = self.limits()

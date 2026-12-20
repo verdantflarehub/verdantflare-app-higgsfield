@@ -116,7 +116,8 @@ class ManagementTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(first.status_code, 200)
         self.assertTrue(self.gateway.cost(request(2).generation)["can_submit"])
         self.cli.result = "completed"
-        self.gateway.media = SimpleNamespace(collect=lambda identity, *_: {"original": identity})
+        self.gateway.media = SimpleNamespace(collect=lambda identity, *_: {"original": identity, "integrity": "passed",
+                                                                              "validation": "passed"})
         self.assertEqual(self.gateway.status(req.request_id)["media"]["original"], req.request_id)
         repeated = await self.client.post(path, json=change, headers=self.headers())
         self.assertEqual(first.json(), repeated.json())

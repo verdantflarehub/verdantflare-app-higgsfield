@@ -1,4 +1,7 @@
+import hashlib
 import json
+import shutil
+import subprocess
 from pathlib import Path
 import sys
 import tempfile
@@ -33,6 +36,74 @@ class HTTPTests(unittest.IsolatedAsyncioTestCase):
 
     def headers(self):
         return {"Authorization": "Bearer " + self.token}
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "requires FFmpeg")
+    async def test_real_mismatch_retained_and_gated(self):
+        job = request()
+        self.gateway.submit(job)
+        self.cli.result = "completed"
+        raw = subprocess.check_output([
+            "ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i",
+            "color=black:s=1916x1080:r=24:d=2", "-c:v", "mpeg4",
+            "-movflags", "frag_keyframe+empty_moov", "-f", "mp4", "pipe:1"])
+        calls = []
+        def fetch(req):
+            calls.append(req)
+            return httpx.Response(200, content=raw, headers={"content-type": "video/mp4"})
+        with httpx.Client(transport=httpx.MockTransport(fetch)) as client:
+            media = Media(Path(self.temp.name) / "media", client=client)
+            self.gateway.media = media
+            with patch.object(media, "validate_url"):
+                result = self.gateway.status(job.request_id)
+                self.assertEqual(result, self.gateway.status(job.request_id))
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(result["lifecycle"]["generation"], "completed")
+        self.assertEqual(result["lifecycle"]["validation"], "mismatch")
+        self.assertEqual(result["media"]["ratio_error_px"], 4)
+        self.assertEqual(result["media"]["sha256"], hashlib.sha256(raw).hexdigest())
+        base = "/v1/jobs/" + job.request_id
+        headers = self.headers()
+        self.assertEqual((await self.client.get(base + "/content", headers=headers)).status_code, 409)
+        self.assertEqual((await self.client.get(base + "/original", headers=headers)).status_code, 404)
+        for key in ("organization_id", "user_id", "project_id", "binding_id", "remote_id"):
+            headers["x-" + key.replace("_", "-")] = self.gateway.load(job.request_id)[key]
+        response = await self.client.get(base + "/original", headers=headers)
+        self.assertEqual(response.content, raw)
+        media.path(job.request_id).write_bytes(b"tampered")
+        self.assertEqual((await self.client.get(base + "/original", headers=headers)).status_code, 503)
+
+    async def test_recovery_is_explicit_scoped_and_replay_safe(self):
+        job = request()
+        self.gateway.submit(job)
+        self.cli.result = "completed"
+        base = "/v1/jobs/" + job.request_id
+        failed = self.gateway.status(job.request_id)
+        calls = list(self.cli.calls)
+        self.assertEqual(self.gateway.status(job.request_id), failed)
+        self.assertEqual(calls, self.cli.calls)
+        headers = self.headers()
+        op = {"operation_id": "f" * 32}
+        denied = await self.client.post(base + "/recover", json=op, headers=headers)
+        self.assertEqual(denied.status_code, 404)
+        for key in ("organization_id", "user_id", "project_id", "binding_id", "remote_id"):
+            headers["x-" + key.replace("_", "-")] = self.gateway.load(job.request_id)[key]
+        self.assertEqual(calls, self.cli.calls)
+        # First user attempt fails. A retry of that same HTTP request has no side effects.
+        for _ in range(2):
+            r = await self.client.post(base + "/recover", json=op, headers=headers)
+            self.assertEqual(r.json()["stage"], "collection_failed")
+        self.assertEqual(len(self.gateway.load(job.request_id)["recoveries"]), 1)
+        self.gateway.media = SimpleNamespace(
+            path=lambda identity: Path(self.temp.name) / "missing.mp4",
+            collect=lambda *args: {"integrity": "passed", "validation": "passed"})
+        op["operation_id"] = "a" * 32
+        before = len(self.cli.calls)
+        for _ in range(2):
+            r = await self.client.post(base + "/recover", json=op, headers=headers)
+            self.assertEqual(r.json()["status"], "completed")
+        generated = [c for c in self.cli.calls[before:] if c[0] == "generate"]
+        self.assertEqual(generated, [["generate", "get", failed["remote_id"]]])
+        self.assertEqual(sum(c[:2] == ["generate", "create"] for c in self.cli.calls), 1)
 
     async def test_draining_rejects_new_jobs_and_preserves_cost_and_original_status(self):
         first = request()
@@ -115,6 +186,17 @@ class MediaTests(unittest.TestCase):
             self.media.path(identity).write_bytes(b"tampered")
             with self.assertRaisesRegex(ProviderError, "media_integrity_failed"):
                 self.media.collect(identity, "https://media.example.invalid/x", {})
+        self.assertEqual(len(self.calls), 1)
+
+    def test_metadata_interruption_preserves_complete_stream(self):
+        identity = request().request_id
+        with patch.object(self.media, "validate_url"), patch(
+                "higgsfield_gateway.media.atomic_json", side_effect=OSError):
+            with self.assertRaises(ProviderError):
+                self.media.collect(identity, "https://media.example.invalid/x", {})
+        with patch.object(self.media, "probe", return_value={"width": 1280}):
+            result = self.media.collect(identity, None, {})
+        self.assertEqual(result["integrity"], "passed")
         self.assertEqual(len(self.calls), 1)
 
     def test_path_traversal_is_rejected(self):

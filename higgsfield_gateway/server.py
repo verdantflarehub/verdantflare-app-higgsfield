@@ -109,11 +109,24 @@ def create_app(gateway=None, token=None):
                 result = await run_in_threadpool(g.cost, Generation.model_validate(data))
             elif request.url.path == "/v1/jobs":
                 result = await run_in_threadpool(g.submit, JobRequest.model_validate(data))
-            elif request.url.path.endswith("/content"):
+            elif request.url.path.endswith(("/content", "/original", "/recover")):
                 record = await run_in_threadpool(g.load, request.path_params["identity"])
-                if record["status"] != "completed":
+                if request.url.path.endswith(("/original", "/recover")):
+                    for key in ("organization_id", "user_id", "project_id", "binding_id", "remote_id"):
+                        value = record.get(key)
+                        if not value or request.headers.getlist("x-" + key.replace("_", "-")) != [value]:
+                            raise GatewayError("job_not_found", 404)
+                    if request.method == "POST":
+                        if not isinstance(data, dict) or set(data) != {"operation_id"}:
+                            raise GatewayError("invalid_operation", 400)
+                        result = await run_in_threadpool(g.recover, record["request_id"], data["operation_id"])
+                        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+                    if record.get("media", {}).get("integrity") != "passed":
+                        raise GatewayError("result_not_ready")
+                elif record["status"] != "completed":
                     raise GatewayError("result_not_ready")
-                return FileResponse(g.media.path(record["request_id"]), media_type="video/mp4",
+                path = await run_in_threadpool(g.media.verified_path, record["request_id"], record["media"])
+                return FileResponse(path, media_type="video/mp4",
                                     headers={"X-Content-SHA256": record["media"]["sha256"], "Cache-Control": "no-store"})
             else:
                 result = await run_in_threadpool(g.status, request.path_params["identity"])
@@ -131,7 +144,9 @@ def create_app(gateway=None, token=None):
         Route("/v1/account", handle), Route("/v1/models", handle), Route("/v1/capabilities", handle),
         Route("/v1/inputs/{project:str}/{digest:str}/{format:str}", handle, methods=["PUT"]),
         Route("/v1/cost", handle, methods=["POST"]), Route("/v1/jobs", handle, methods=["POST"]),
-        Route("/v1/jobs/{identity:str}", handle), Route("/v1/jobs/{identity:str}/content", handle)], lifespan=lifespan)
+        Route("/v1/jobs/{identity:str}", handle), Route("/v1/jobs/{identity:str}/original", handle),
+        Route("/v1/jobs/{identity:str}/recover", handle, methods=["POST"]),
+        Route("/v1/jobs/{identity:str}/content", handle)], lifespan=lifespan)
     app.state.gateway = gateway
     return app
 

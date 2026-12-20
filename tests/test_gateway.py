@@ -107,6 +107,33 @@ class GatewayTest(unittest.TestCase):
         self.assertEqual(self.creates(), 1)
         self.assertEqual(restored.load(request().request_id)["quoted_credits"], 2)
 
+    def test_cancel_and_cost_are_independent(self):
+        job = request(price_ceiling=5)
+        self.gateway.submit(job)
+        self.cli.result = "cancelled"
+        state = self.gateway.status(job.request_id)["lifecycle"]
+        self.assertEqual(state["cancellation"], "confirmed")
+        self.assertEqual(state["generation"], "cancelled")
+        self.assertEqual(state["price_ceiling"], 5)
+        self.assertIsNone(state["charged_credits"])
+        self.assertIsNone(state["refunded_credits"])
+        self.assertEqual(self.creates(), 1)
+
+    def test_interrupted_collection_is_not_restarted_by_status(self):
+        job = request()
+        self.gateway.submit(job)
+        row = self.gateway.load(job.request_id)
+        row.update(stage="collecting")
+        with self.gateway.db() as db:
+            self.gateway.save(db, row)
+        before = list(self.cli.calls)
+        restored = self.make_gateway()
+        for _ in range(2):
+            result = restored.status(job.request_id)
+            self.assertEqual(result["lifecycle"]["generation"], "completed")
+            self.assertEqual(result["lifecycle"]["collection"], "failed")
+        self.assertEqual(self.cli.calls, before)
+
     def test_changed_request_is_rejected(self):
         self.gateway.submit(request())
         new = request()
