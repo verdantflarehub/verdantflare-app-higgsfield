@@ -282,7 +282,7 @@ class Management:
             job = json.loads(raw)
             items.append({"request_id": job["request_id"], "model": job["generation"]["model"],
                           "status": job["status"], "stage": job["stage"], "created_at": job["created_at"],
-                          "quoted_credits": str(Decimal(str(job["quoted_credits"]))),
+                          "quoted_credits": None if job["quoted_credits"] is None else str(Decimal(str(job["quoted_credits"]))),
                           "provider_charge": None, "reconciliation_status": "unreconciled"})
         snapshot = self.transaction_snapshot()
         authorization = self.authorization()
@@ -328,7 +328,8 @@ class Management:
                 'account_name': account['name'], 'account_status': account['status'],
                 'model_id': model, 'media': 'video', 'operation': 'generate', 'state': state,
                 'created_at': job['created_at'], 'duration_seconds': None,
-                'budget': {'amount': str(Decimal(str(job['quoted_credits']))), 'unit': 'Credits', 'source': 'provider_quote'},
+                'budget': {'amount': None if job['quoted_credits'] is None else str(Decimal(str(job['quoted_credits']))),
+                           'unit': 'Credits', 'source': 'unknown' if job['quoted_credits'] is None else 'provider_quote'},
                 'settlement': {'amount': None, 'unit': 'Credits', 'source': 'unknown'}})
         items.sort(key=lambda row: (row['created_at'], row['task_id']), reverse=True)
         total = sum((Decimal(row['budget']['amount']) for row in items), Decimal(0))

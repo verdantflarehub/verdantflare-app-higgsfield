@@ -41,11 +41,10 @@ def valid_transaction_cursor(value):
 class Gateway:
     def __init__(self, root: Path, cli, *, binding: str, organization: str,
                  workspace: str, credit_limit: int = 0, submission_limit: int = 0,
-                 max_concurrent: int | None = None, max_job_credits: int | None = None,
+                 max_concurrent: int | None = None,
                  media=None, network_proxies=None):
         if (min(credit_limit, submission_limit) < 0
-                or (max_concurrent is not None and max_concurrent < 0)
-                or (max_job_credits is not None and max_job_credits < 0)):
+                or (max_concurrent is not None and max_concurrent < 0)):
             raise ValueError("invalid_limits")
         if not all((binding, organization, workspace)):
             raise ValueError("account_binding_required")
@@ -55,7 +54,6 @@ class Gateway:
         initial = LimitUpdate(binding_id=binding, revision=1, credit_limit=str(credit_limit),
                               submission_limit=submission_limit, operation_id="initial-limits")
         self.max_concurrent = max_concurrent if (max_concurrent is not None and max_concurrent > 0) else None
-        self.max_job_credits = max_job_credits if (max_job_credits is not None and max_job_credits > 0) else None
         self.media = media
         self.network_proxies = network_proxies
         self._lock = threading.RLock()
@@ -147,13 +145,17 @@ class Gateway:
         with self.db() as db:
             value = self._limits(db)
             jobs = [json.loads(row[0]) for row in db.execute("SELECT record FROM jobs")]
-            reserved = sum((Decimal(str(job["quoted_credits"])) for job in jobs
-                            if job["stage"] != "not_accepted"), Decimal(0))
+            def total(rows):
+                quotes = [job["quoted_credits"] for job in rows]
+                if None in quotes:
+                    return None
+                return str(sum((Decimal(str(amount)) for amount in quotes), Decimal(0)))
+            reserved = total(job for job in jobs if job["stage"] != "not_accepted")
             active = [job for job in jobs if job["status"] not in {"completed", "failed"}]
-            value.update(submitted_count=len(jobs), reserved_credits=str(reserved),
+            value.update(submitted_count=len(jobs), reserved_credits=reserved,
                          active_count=len(active),
                          concurrency_used=sum(job["stage"] != "submission_unknown" for job in active),
-                         active_reserved_credits=str(sum((Decimal(str(job["quoted_credits"])) for job in active), Decimal(0))),
+                         active_reserved_credits=total(active),
                          # Legacy field now reflects account availability only.
                          budget_available=self.channel_account.read(db)['status'] == 'active',
                          enforcement='retired')
@@ -226,6 +228,8 @@ class Gateway:
     def _account(self):
         self.check_binding()
         data = self.cli.run(["account", "status"])
+        if isinstance(data, dict) and "credits" in data and data["credits"] is None:
+            return None
         if (not isinstance(data, dict) or type(data.get("credits")) not in (int, float) or
                 not math.isfinite(data["credits"]) or data["credits"] < 0):
             raise ProviderError("provider_protocol_error")
@@ -365,10 +369,10 @@ class Gateway:
 
     def quote(self, generation: Generation, path=None, media_ids=None, end_path=None):
         data = self.cli.run(generation.arguments("cost", path, media_ids, end_path))
+        if isinstance(data, dict) and "credits" in data and data["credits"] is None:
+            return None
         if (not isinstance(data, dict) or type(data.get("credits")) not in (int, float)
                 or not math.isfinite(data["credits"]) or data["credits"] < 0):
-            raise GatewayError("cost_not_allowed")
-        if self.max_job_credits is not None and self.max_job_credits > 0 and data["credits"] > self.max_job_credits:
             raise GatewayError("cost_not_allowed")
         return data["credits"]
 
@@ -390,7 +394,8 @@ class Gateway:
         occupied = sum(job["stage"] != "submission_unknown" for job in active)
         if maximum is not None and occupied >= maximum:
             return "account_concurrency_exceeded"
-        if sum(job["quoted_credits"] for job in active) + credits > balance:
+        known = sum(job["quoted_credits"] for job in active if job["quoted_credits"] is not None)
+        if (credits is None and known >= balance) or (credits is not None and known + credits > balance):
             return "insufficient_credits"
         return None
 
@@ -412,8 +417,6 @@ class Gateway:
             raise GatewayError("account_access_denied", 403)
         # Image bytes never enter the durable journal, only their immutable digest.
         body = request.model_dump()
-        if request.price_ceiling is None:
-            body.pop("price_ceiling", None)  # Preserve all existing immutable digests.
         if not request.generation.references:
             # Preserve existing durable request digests across this schema upgrade.
             body["generation"].pop("references", None)
@@ -428,17 +431,21 @@ class Gateway:
             with self.db() as db:
                 old = db.execute("SELECT digest,record FROM jobs WHERE id=?", (request.request_id,)).fetchone()
                 if old:
+                    previous = json.loads(old[1])
                     if old[0] != digest:
-                        raise GatewayError("idempotency_conflict")
-                    return self.public(json.loads(old[1]))
+                        # Only reconstruct the original digest when returning an existing record.
+                        if "price_ceiling" not in previous:
+                            raise GatewayError("idempotency_conflict")
+                        legacy = dict(body, price_ceiling=previous["price_ceiling"])
+                        if old[0] != hashlib.sha256(json.dumps(legacy, sort_keys=True).encode()).hexdigest():
+                            raise GatewayError("idempotency_conflict")
+                    return self.public(previous)
                 if self.channel_account.read(db)['status'] != 'active':
                     raise GatewayError('account_disabled')
             account = self.account()
             with self.frames(request.generation) as (path, end_path):
                 media_ids = self.reference_ids(request.generation)
                 cost = self.quote(request.generation, path, media_ids, end_path)
-                if request.price_ceiling is not None and cost > request.price_ceiling:
-                    raise GatewayError("quote_changed")
                 with self.db() as db:
                     if self.channel_account.read(db)['status'] != 'active':
                         raise GatewayError('account_disabled')
@@ -647,7 +654,6 @@ class Gateway:
             "integrity": media.get("integrity", "unverified"),
             "validation": media.get("validation", "pending"),
             "cancellation": "confirmed" if stage == "cancelled" else "unknown",
-            "price_ceiling": record.get("price_ceiling"),
             "charged_credits": record.get("charged_credits"),
             "refunded_credits": record.get("refunded_credits"),
         }

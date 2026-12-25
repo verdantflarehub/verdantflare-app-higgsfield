@@ -108,13 +108,13 @@ class GatewayTest(unittest.TestCase):
         self.assertEqual(restored.load(request().request_id)["quoted_credits"], 2)
 
     def test_cancel_and_cost_are_independent(self):
-        job = request(price_ceiling=5)
+        job = request()
         self.gateway.submit(job)
         self.cli.result = "cancelled"
         state = self.gateway.status(job.request_id)["lifecycle"]
         self.assertEqual(state["cancellation"], "confirmed")
         self.assertEqual(state["generation"], "cancelled")
-        self.assertEqual(state["price_ceiling"], 5)
+        self.assertNotIn("price_ceiling", state)
         self.assertIsNone(state["charged_credits"])
         self.assertIsNone(state["refunded_credits"])
         self.assertEqual(self.creates(), 1)

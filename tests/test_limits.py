@@ -142,7 +142,6 @@ class LimitsTest(unittest.TestCase):
         self.gateway.max_concurrent = 1
         self.assertEqual(self.gateway.cost(request(2).generation)["blocked_reason"], "account_concurrency_exceeded")
         self.gateway.max_concurrent = 3
-        self.gateway.max_job_credits = 200
         self.cli.cost = 101
         self.assertEqual(self.gateway.cost(request(2).generation)["blocked_reason"], "insufficient_credits")
         with self.assertRaisesRegex(GatewayError, "insufficient_credits"):

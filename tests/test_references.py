@@ -190,14 +190,12 @@ class ReferenceTests(unittest.TestCase):
             with self.assertRaises(GatewayError):
                 self.gateway.cost(request().generation)
 
-    def test_changed_quote_blocks_create_and_free_still_obeys_submission_limit(self):
-        self.gateway.max_job_credits = 30
+    def test_changed_quote_allowed_and_free_still_obeys_concurrency(self):
         self.cli.cost = 15
         self.assertEqual(self.gateway.cost(request().generation)["credits"], 15)
         self.cli.cost = 31
-        with self.assertRaises(GatewayError):
-            self.gateway.submit(request())
-        self.assertEqual(self.creates(), 0)
+        self.assertEqual(self.gateway.submit(request())["quoted_credits"], 31)
+        self.assertEqual(self.creates(), 1)
         self.cli.cost = 0
         self.gateway.submit(request(1))
         self.gateway.submit(request(2))
@@ -213,7 +211,6 @@ class ReferenceTests(unittest.TestCase):
         self.assertEqual(args[-4:], ["--image-references", REMOTE, "--video-references", REMOTE])
         self.gateway.submit(request())
         legacy = request().model_dump()
-        legacy.pop("price_ceiling")  # This field did not exist in the old schema.
         legacy["generation"].pop("references")
         legacy["generation"].pop("end_source")
         expected = hashlib.sha256(json.dumps(legacy, sort_keys=True).encode()).hexdigest()

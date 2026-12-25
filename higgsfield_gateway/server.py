@@ -42,7 +42,6 @@ def gateway_owner():
                 credit_limit=int(os.getenv("HIGGSFIELD_CREDIT_LIMIT", "0")),
                 submission_limit=int(os.getenv("HIGGSFIELD_SUBMISSION_LIMIT", "0")),
                 max_concurrent=None,
-                max_job_credits=None,
                 media=Media(root / "media"),
                 network_proxies=network_proxies)
     finally:
