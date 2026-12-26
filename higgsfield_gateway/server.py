@@ -25,6 +25,21 @@ from .network_proxies import NetworkProxies
 logging.getLogger("httpx").setLevel(logging.WARNING)
 
 
+def _budget_error(data: object) -> JSONResponse | None:
+    if not isinstance(data, dict):
+        return None
+    generation = data.get("generation")
+    for field in ("price_ceiling", "budget_limit", "budget_unit", "budget_per_call",
+                  "total_budget", "points", "platform_points"):
+        if field in data or (isinstance(generation, dict) and field in generation):
+            return JSONResponse({
+                "error": "unsupported_parameter", "field": field,
+                "message": "Update the client and request a separate estimate.",
+                "accepted": False,
+            }, status_code=422)
+    return None
+
+
 @contextmanager
 def gateway_owner():
     """One credential owner for all listeners and their background checks."""
@@ -94,6 +109,8 @@ def create_app(gateway=None, token=None):
                         result[key] = val
                     return result
                 data = json.loads(content, object_pairs_hook=unique)
+                if request.url.path in ("/v1/jobs", "/v1/cost") and (error := _budget_error(data)):
+                    return error
             if request.url.path == "/v1/account":
                 result = await run_in_threadpool(g.account)
             elif request.url.path == "/v1/models":
@@ -116,6 +133,8 @@ def create_app(gateway=None, token=None):
                         if not value or request.headers.getlist("x-" + key.replace("_", "-")) != [value]:
                             raise GatewayError("job_not_found", 404)
                     if request.method == "POST":
+                        if error := _budget_error(data):
+                            return error
                         if not isinstance(data, dict) or set(data) != {"operation_id"}:
                             raise GatewayError("invalid_operation", 400)
                         result = await run_in_threadpool(g.recover, record["request_id"], data["operation_id"])

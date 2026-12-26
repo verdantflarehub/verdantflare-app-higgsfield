@@ -34,6 +34,28 @@ class HTTPTests(unittest.IsolatedAsyncioTestCase):
         await self.client.aclose()
         self.temp.cleanup()
 
+    async def test_retired_budget_fields_never_reach_gateway(self):
+        job = request().model_dump()
+        for field in ("price_ceiling", "budget_limit", "budget_unit", "budget_per_call",
+                      "total_budget", "points", "platform_points"):
+            for value in (None, 0, "private-value"):
+                generation = {**job["generation"], field: value}
+                for path, body in (("/v1/jobs", {**job, field: value}),
+                                   ("/v1/jobs", {**job, "generation": generation}),
+                                   ("/v1/cost", generation)):
+                    with self.subTest(path=path, field=field, value=value):
+                        reply = await self.client.post(path, json=body, headers=self.headers())
+                        self.assertEqual(reply.status_code, 422)
+                        self.assertEqual(reply.json()["error"], "unsupported_parameter")
+                        self.assertEqual(reply.json()["field"], field)
+                        self.assertFalse(reply.json()["accepted"])
+                        self.assertIn("Update", reply.json()["message"])
+                        self.assertNotIn("private-value", reply.text)
+        denied = await self.client.post("/v1/jobs", json={**job, "price_ceiling": 1})
+        self.assertEqual(denied.status_code, 401)
+        self.assertEqual(self.cli.calls, [])
+        self.assertEqual(self.gateway.limits()["submitted_count"], 0)
+
     def headers(self):
         return {"Authorization": "Bearer " + self.token}
 
@@ -87,6 +109,14 @@ class HTTPTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(denied.status_code, 404)
         for key in ("organization_id", "user_id", "project_id", "binding_id", "remote_id"):
             headers["x-" + key.replace("_", "-")] = self.gateway.load(job.request_id)[key]
+        self.assertEqual(calls, self.cli.calls)
+        retired = {**op, "budget_limit": None}
+        denied = await self.client.post(base + "/recover", json=retired, headers=self.headers())
+        self.assertEqual(denied.status_code, 404)
+        unsupported = await self.client.post(base + "/recover", json=retired, headers=headers)
+        self.assertEqual(unsupported.status_code, 422)
+        self.assertEqual(unsupported.json()["error"], "unsupported_parameter")
+        self.assertEqual(unsupported.json()["field"], "budget_limit")
         self.assertEqual(calls, self.cli.calls)
         # First user attempt fails. A retry of that same HTTP request has no side effects.
         for _ in range(2):
