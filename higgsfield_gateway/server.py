@@ -19,7 +19,7 @@ from .cli import CLI, ProviderError
 from .credentials import lifetime_lock
 from .jobs import Gateway, GatewayError
 from .media import Media
-from .models import Generation, JobRequest, ReferenceMedia
+from .models import JobRequest, ReferenceMedia
 from .network_proxies import NetworkProxies
 
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -110,7 +110,7 @@ def create_app(gateway=None, token=None):
                         result[key] = val
                     return result
                 data = json.loads(content, object_pairs_hook=unique)
-                if request.url.path in ("/v1/jobs", "/v1/cost") and (error := _budget_error(data)):
+                if request.url.path == "/v1/jobs" and (error := _budget_error(data)):
                     return error
             if request.url.path == "/v1/account":
                 result = await run_in_threadpool(g.account)
@@ -128,8 +128,6 @@ def create_app(gateway=None, token=None):
                     return JSONResponse({"error": {"code": "forbidden"}}, status_code=403)
                 body, status = await run_in_threadpool(inquiry, g, data)
                 return JSONResponse(body, status_code=status, headers={"Cache-Control": "no-store"})
-            elif request.url.path == "/v1/cost":
-                result = await run_in_threadpool(g.cost, Generation.model_validate(data))
             elif request.url.path == "/v1/jobs":
                 result = await run_in_threadpool(g.submit, JobRequest.model_validate(data))
             elif request.url.path.endswith(("/content", "/original", "/recover")):
@@ -169,7 +167,7 @@ def create_app(gateway=None, token=None):
         Route("/v1/account", handle), Route("/v1/models", handle), Route("/v1/capabilities", handle),
         Route("/v1/inputs/{project:str}/{digest:str}/{format:str}", handle, methods=["PUT"]),
         Route("/v1/budget", handle, methods=["POST"]),
-        Route("/v1/cost", handle, methods=["POST"]), Route("/v1/jobs", handle, methods=["POST"]),
+        Route("/v1/jobs", handle, methods=["POST"]),
         Route("/v1/jobs/{identity:str}", handle), Route("/v1/jobs/{identity:str}/original", handle),
         Route("/v1/jobs/{identity:str}/recover", handle, methods=["POST"]),
         Route("/v1/jobs/{identity:str}/content", handle)], lifespan=lifespan)

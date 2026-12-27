@@ -68,8 +68,7 @@ class HTTPTests(unittest.IsolatedAsyncioTestCase):
             for value in (None, 0, "private-value"):
                 generation = {**job["generation"], field: value}
                 for path, body in (("/v1/jobs", {**job, field: value}),
-                                   ("/v1/jobs", {**job, "generation": generation}),
-                                   ("/v1/cost", generation)):
+                                   ("/v1/jobs", {**job, "generation": generation})):
                     with self.subTest(path=path, field=field, value=value):
                         reply = await self.client.post(path, json=body, headers=self.headers())
                         self.assertEqual(reply.status_code, 422)
@@ -162,7 +161,7 @@ class HTTPTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(generated, [["generate", "get", failed["remote_id"]]])
         self.assertEqual(sum(c[:2] == ["generate", "create"] for c in self.cli.calls), 1)
 
-    async def test_draining_rejects_new_jobs_and_preserves_cost_and_original_status(self):
+    async def test_draining_preserves_original_status_without_legacy_cost(self):
         first = request()
         response = await self.client.post('/v1/jobs', json=first.model_dump(), headers=self.headers())
         self.assertEqual(response.status_code, 200)
@@ -175,7 +174,7 @@ class HTTPTests(unittest.IsolatedAsyncioTestCase):
         status = await self.client.get('/v1/jobs/' + first.request_id, headers=self.headers())
         self.assertEqual(status.status_code, 200)
         quote = await self.client.post('/v1/cost', json=first.generation.model_dump(), headers=self.headers())
-        self.assertEqual(quote.status_code, 200)
+        self.assertEqual(quote.status_code, 404)
         self.assertEqual(sum(c[:2] == ['generate', 'create'] for c in self.cli.calls), 1)
 
     async def test_unauthenticated_and_duplicate_credentials_rejected(self):
@@ -187,7 +186,7 @@ class HTTPTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_malformed_and_duplicate_json_never_submit(self):
         for data in ('{"model":"x","model":"y"}', 'not json'):
-            response = await self.client.post("/v1/cost", content=data, headers=self.headers())
+            response = await self.client.post("/v1/budget", content=data, headers=self.headers())
             self.assertEqual(response.status_code, 400)
         self.assertEqual(self.cli.calls, [])
 
