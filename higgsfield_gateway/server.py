@@ -122,6 +122,12 @@ def create_app(gateway=None, token=None):
                     result = capabilities()
                 except ValueError:
                     raise GatewayError("capabilities_unavailable", 503) from None
+            elif request.url.path == "/v1/budget":
+                from .budget import inquiry
+                if not g.organization or request.headers.getlist("x-vf-organization-id") != [g.organization]:
+                    return JSONResponse({"error": {"code": "forbidden"}}, status_code=403)
+                body, status = await run_in_threadpool(inquiry, g, data)
+                return JSONResponse(body, status_code=status, headers={"Cache-Control": "no-store"})
             elif request.url.path == "/v1/cost":
                 result = await run_in_threadpool(g.cost, Generation.model_validate(data))
             elif request.url.path == "/v1/jobs":
@@ -162,6 +168,7 @@ def create_app(gateway=None, token=None):
     app = Starlette(routes=[Route("/health", health),
         Route("/v1/account", handle), Route("/v1/models", handle), Route("/v1/capabilities", handle),
         Route("/v1/inputs/{project:str}/{digest:str}/{format:str}", handle, methods=["PUT"]),
+        Route("/v1/budget", handle, methods=["POST"]),
         Route("/v1/cost", handle, methods=["POST"]), Route("/v1/jobs", handle, methods=["POST"]),
         Route("/v1/jobs/{identity:str}", handle), Route("/v1/jobs/{identity:str}/original", handle),
         Route("/v1/jobs/{identity:str}/recover", handle, methods=["POST"]),

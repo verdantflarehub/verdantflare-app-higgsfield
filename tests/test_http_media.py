@@ -34,6 +34,32 @@ class HTTPTests(unittest.IsolatedAsyncioTestCase):
         await self.client.aclose()
         self.temp.cleanup()
 
+    async def test_budget_is_scoped_and_does_not_upload(self):
+        headers = self.headers() | {"X-VF-Organization-Id": ORG}
+        listing = dict(action="list", operation="video.generate")
+        dims = dict(duration_seconds=dict(minimum=4, maximum=15), aspect_ratio={"enum": ["16:9"]},
+                    mode={"enum": ["text_to_video", "reference_to_video"]}, resolution={"enum": ["720p"]})
+        cap = dict(model_id="seedance_2_5", operation="video.generate", execution_state="enabled",
+                   parameter_schema=dict(properties=dims))
+        async def read(data):
+            return await self.client.post("/v1/budget", json=data, headers=headers)
+        with patch("higgsfield_gateway.budget.capabilities", return_value=dict(capabilities=[cap])):
+            denied = await self.client.post("/v1/budget", json=listing, headers=self.headers())
+            self.assertEqual(denied.status_code, 403)
+            self.assertEqual(len((await read(listing)).json()["models"]), 1)
+            spec = dict(mode="text_to_video", duration_seconds=5, resolution="720p", aspect_ratio="16:9",
+                        first_frame=False, last_frame=False)
+            data = dict(listing, action="quote", model_id=cap["model_id"], spec=spec, count=3)
+            self.assertEqual((await read(data)).json()["amount"], "6")
+            self.assertEqual([args[:2] for args in self.cli.calls], [["generate", "cost"]])
+            self.assertEqual((await read(dict(data, prompt="private"))).status_code, 422)
+            spec.update(mode="reference_to_video", image_count=1, video_count=0, audio_count=0)
+            self.assertEqual((await read(data)).json()["status"], "unknown")
+            cap["execution_state"] = "adapter_connected_unverified"
+            self.assertEqual((await read(listing)).json()["models"], [])
+            self.assertEqual((await read(data)).status_code, 422)
+            self.assertEqual(len(self.cli.calls), 1)
+
     async def test_retired_budget_fields_never_reach_gateway(self):
         job = request().model_dump()
         for field in ("price_ceiling", "budget_limit", "budget_unit", "budget_per_call",
