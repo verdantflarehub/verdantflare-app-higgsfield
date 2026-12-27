@@ -37,7 +37,8 @@ class HTTPTests(unittest.IsolatedAsyncioTestCase):
     async def test_retired_budget_fields_never_reach_gateway(self):
         job = request().model_dump()
         for field in ("price_ceiling", "budget_limit", "budget_unit", "budget_per_call",
-                      "total_budget", "points", "platform_points"):
+                      "total_budget", "points", "platform_points",
+                      "budget", "quote_id", "approval", "approved", "approval_id", "budget_approved"):
             for value in (None, 0, "private-value"):
                 generation = {**job["generation"], field: value}
                 for path, body in (("/v1/jobs", {**job, field: value}),

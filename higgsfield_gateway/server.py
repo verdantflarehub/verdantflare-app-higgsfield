@@ -30,7 +30,8 @@ def _budget_error(data: object) -> JSONResponse | None:
         return None
     generation = data.get("generation")
     for field in ("price_ceiling", "budget_limit", "budget_unit", "budget_per_call",
-                  "total_budget", "points", "platform_points"):
+                  "total_budget", "points", "platform_points",
+                  "budget", "quote_id", "approval", "approved", "approval_id", "budget_approved"):
         if field in data or (isinstance(generation, dict) and field in generation):
             return JSONResponse({
                 "error": "unsupported_parameter", "field": field,
